@@ -1,0 +1,424 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CPS (copy paste share)</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <h1 onclick="manualRefresh()" title="クリックで更新">CPS (copy paste share) 🔄</h1>
+
+  <!-- ログイン画面 -->
+  <div id="loginScreen" class="card">
+    <div class="tab-container">
+      <div id="tabLogin" class="tab active" onclick="switchAuthTab(false)">ログイン</div>
+      <div id="tabRegister" class="tab" onclick="switchAuthTab(true)">新規アカウント作成</div>
+    </div>
+    <div id="savedAccountSection">
+      <button type="button" class="btn-action btn-secondary" style="margin-top:0;padding:8px;font-size:13px;" onclick="toggleSavedAccountsDropdown()">
+        🔽 保存済みアカウントから選ぶ
+      </button>
+      <div id="savedAccountsDropdown" class="saved-accounts-box hidden"></div>
+    </div>
+    <label>ユーザー名（名前）</label>
+    <input type="text" id="loginUser" placeholder="例: たろう">
+    <label>パスワード</label>
+    <div class="input-group">
+      <input type="password" id="loginPass" placeholder="パスワードを入力">
+      <button type="button" class="toggle-pwd" onclick="togglePasswordVisibility('loginPass', this)" title="パスワード表示切替">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+          <circle cx="12" cy="12" r="3"></circle>
+        </svg>
+      </button>
+    </div>
+    <div id="confirmGroup" class="hidden">
+      <label>パスワード（再確認）</label>
+      <div class="input-group">
+        <input type="password" id="loginPassConfirm" placeholder="もう一度入力">
+        <button type="button" class="toggle-pwd" onclick="togglePasswordVisibility('loginPassConfirm', this)" title="パスワード表示切替">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+            <circle cx="12" cy="12" r="3"></circle>
+          </svg>
+        </button>
+      </div>
+      <div class="terms-box">
+        <strong>【利用規約】</strong><br>
+        ① 不適切な投稿は禁止です<br>
+        ② 管理者は不適切な内容を削除・アカウント停止できます<br>
+        ③ 他人への迷惑行為は禁止です<br><br>
+        <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+          <input type="checkbox" id="termsCheck" onchange="validateAuthForm()"> 利用規約に同意する
+        </label>
+      </div>
+    </div>
+    <button id="authBtn" class="btn-action" onclick="handleAuth()">ログインする</button>
+  </div>
+
+  <!-- アプリ本体 -->
+  <div id="appContainer" class="hidden">
+    <div class="user-bar">
+      <div class="user-info" onclick="openUserProfileModal(currentUser.name)" title="自分のプロフィールを見る">
+        <div id="myAvatar" class="avatar">👤</div>
+        <span id="currentUserName" style="font-weight:bold;"></span>
+      </div>
+      <div style="display:flex;gap:8px;">
+        <button onclick="openGemini()" style="padding:5px 10px;border:none;border-radius:5px;color:white;cursor:pointer;font-weight:bold;background:linear-gradient(135deg, #4285f4, #9b51e0);">✨ Gemini</button>
+        <button onclick="logout()" style="padding:5px 10px;border:none;border-radius:5px;color:white;cursor:pointer;background:#e74c3c;">ログアウト</button>
+      </div>
+    </div>
+
+    <!-- ホーム画面 -->
+    <div id="tab-home" class="page-tab">
+      <!-- 管理者ダッシュボード（yakugi のみ表示） -->
+      <div id="adminDashboard" class="card admin-card hidden">
+        <div style="font-size:16px;font-weight:bold;color:#d35400;">👑 管理者ダッシュボード</div>
+        <div class="dashboard-grid">
+          <div class="stat-card">
+            <div style="font-size:11px;">総ユーザー数</div>
+            <div id="dashTotalUsers" class="stat-num">0</div>
+          </div>
+          <div class="stat-card">
+            <div style="font-size:11px;">本日ログイン</div>
+            <div id="dashTodayLogins" class="stat-num">0</div>
+          </div>
+          <div class="stat-card">
+            <div style="font-size:11px;">総メッセージ</div>
+            <div id="dashTotalMessages" class="stat-num">0</div>
+          </div>
+        </div>
+        <button class="btn-action btn-sheet" onclick="exportAllDataAsJson()">📥 全データをJSON形式でバックアップ</button>
+        <button class="btn-action btn-secondary" onclick="openUserLogModal()">👥 ログイン履歴・利用停止管理を見る</button>
+        <hr style="margin:15px 0;border:0;border-top:1px dashed #e67e22;">
+        <div style="font-size:14px;font-weight:bold;color:#d35400;">📢 全体お知らせ配信</div>
+        <label>お知らせの件名</label>
+        <input type="text" id="adminAnnoTitle" placeholder="件名">
+        <label>お知らせ内容</label>
+        <textarea id="adminAnnoBody" rows="3" placeholder="内容"></textarea>
+        <label>配信指定日時（任意・秒まで選択可能）</label>
+        <input type="datetime-local" id="adminAnnoDate" step="1">
+        <button class="btn-action btn-admin" onclick="handleSendGlobalAnnouncement()">全体に配信する</button>
+      </div>
+
+      <!-- フレンド追加 -->
+      <div class="card">
+        <div style="font-size:16px;font-weight:bold;">👥 知り合い（フレンド）追加</div>
+        <div style="display:flex;gap:8px;">
+          <input type="text" id="friendInput" placeholder="相手のユーザー名">
+          <button class="btn-action" style="width:100px;margin-top:5px;" onclick="handleAddFriend()">追加</button>
+        </div>
+      </div>
+
+      <!-- リンク・画像共有 -->
+      <div class="card">
+        <div style="font-size:16px;font-weight:bold;">📤 リンク・画像共有</div>
+        <label>送信相手（個別またはグループから一括選択）</label>
+        <button class="btn-action btn-secondary" style="margin-top:5px;" onclick="openReceiverSelectModal()">📋 フレンド・グループ一覧から選択</button>
+        <div id="selectedReceiversDisplay" style="color:#3498db;font-size:12px;font-weight:bold;margin-top:5px;">選択中: 未選択</div>
+        <label>URL（任意）</label>
+        <input type="text" id="urlInput" placeholder="https://example.com">
+        <label>画像（任意・自動圧縮対応）</label>
+        <input type="file" id="msgFileInput" accept="image/*" style="margin-top:5px;" onchange="handleImageSelected('msgFileInput', 'msgPreviewBox', 'msgPreviewImg', 'msg')">
+        <div id="msgPreviewBox" class="selected-img-box hidden">
+          <img id="msgPreviewImg" src="" alt="プレビュー">
+          <button type="button" class="btn-action btn-danger" style="width:auto;padding:6px 14px;font-size:12px;margin-top:0;" onclick="clearSelectedImage('msgFileInput', 'msgPreviewBox', 'msgPreviewImg', 'msg')">
+            🗑️ 画像を取り消す
+          </button>
+        </div>
+        <label>メモ（任意）</label>
+        <input type="text" id="memoInput" placeholder="メモを入力">
+        <label>指定日時（任意・秒まで選択可能）</label>
+        <input type="datetime-local" id="msgTargetDate" step="1">
+        <button id="btnBatchSend" class="btn-action" onclick="handleSubmitBatchLink()">一括送信する</button>
+      </div>
+    </div>
+
+    <!-- みんなの広場 -->
+    <div id="tab-board" class="page-tab hidden">
+      <div class="card">
+        <div style="font-size:15px;font-weight:bold;margin-bottom:5px;">🔍 投稿者プロフィール検索</div>
+        <div style="display:flex;gap:8px;">
+          <input type="text" id="boardUserSearchInput" placeholder="投稿者の名前を入力して検索" style="margin-top:0;">
+          <button class="btn-action" style="width:90px;margin-top:0;" onclick="searchBoardUserProfile()">表示</button>
+        </div>
+      </div>
+      <div class="card">
+        <div style="font-size:16px;font-weight:bold;margin-bottom:10px;">🌐 みんなの広場（最新投稿）</div>
+        <div id="boardList">読み込み中...</div>
+      </div>
+      <button class="fab-plus" onclick="openBoardPostModal()" title="広場に投稿する">＋</button>
+    </div>
+
+    <!-- 受信箱 -->
+    <div id="tab-inbox" class="page-tab hidden">
+      <div class="card">
+        <div style="font-size:16px;font-weight:bold;margin-bottom:10px;">📢 全体お知らせ</div>
+        <div id="annoList">読み込み中...</div>
+      </div>
+      <div class="card">
+        <div style="font-size:16px;font-weight:bold;margin-bottom:10px;">📥 受信メッセージ・通知</div>
+        <div id="inboxList">読み込み中...</div>
+      </div>
+      <div class="card">
+        <div style="font-size:16px;font-weight:bold;margin-bottom:10px;">🤝 届いたフレンド申請</div>
+        <div id="friendRequestList">読み込み中...</div>
+      </div>
+    </div>
+
+    <!-- フレンド＆グループチャット一覧 -->
+    <div id="tab-friends" class="page-tab hidden">
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+          <div style="font-size:16px;font-weight:bold;">💬 複数人グループチャット</div>
+          <button class="btn-action" style="width:auto;padding:6px 12px;font-size:12px;margin-top:0;background:#9b51e0;" onclick="openCreateGroupChatModal()">
+            ➕ グループ作成
+          </button>
+        </div>
+        <div id="groupChatList">読み込み中...</div>
+      </div>
+      <div class="card">
+        <div style="font-size:16px;font-weight:bold;margin-bottom:10px;">👥 フレンド一覧（1対1メール）</div>
+        <div id="friendsList">読み込み中...</div>
+      </div>
+    </div>
+
+    <!-- Q&A・機能リクエスト -->
+    <div id="tab-qa" class="page-tab hidden">
+      <div class="card">
+        <div style="font-size:16px;font-weight:bold;margin-bottom:10px;">💬 Q&A・機能リクエスト</div>
+        <label>投稿種別</label>
+        <select id="qaTypeSelect">
+          <option value="qa">Q&A</option>
+          <option value="feature">機能リクエスト</option>
+        </select>
+        <label>件名</label>
+        <input type="text" id="qaTitleInput" placeholder="タイトル">
+        <label>内容</label>
+        <textarea id="qaBodyInput" rows="4" placeholder="内容を入力"></textarea>
+        <button class="btn-action" onclick="handlePostQa()">投稿する</button>
+      </div>
+      <div class="card">
+        <div class="tab-container">
+          <div id="subTabQa" class="tab active" onclick="switchQaTab('qa')">Q&A一覧</div>
+          <div id="subTabFeature" class="tab" onclick="switchQaTab('feature')">リクエスト一覧</div>
+        </div>
+        <div id="qaList">読み込み中...</div>
+      </div>
+    </div>
+
+    <!-- 設定 -->
+    <div id="tab-settings" class="page-tab hidden">
+      <div class="card">
+        <div style="font-size:16px;font-weight:bold;margin-bottom:10px;">⚙️ 広場用プロフィール・アカウント設定</div>
+        <button class="btn-action" style="background:#2ecc71;margin-top:0;" onclick="openUserProfileModal(currentUser.name)">👤 自分のプロフィール・過去の投稿を見る</button>
+        <hr style="margin:15px 0;border:0;border-top:1px solid var(--border-color);">
+        <label>アイコン画像変更（自動圧縮対応）</label>
+        <input type="file" id="iconFileInput" accept="image/*" style="margin-top:5px;" onchange="handleImageSelected('iconFileInput', 'iconPreviewBox', 'iconPreviewImg', 'icon')">
+        <div id="iconPreviewBox" class="selected-img-box hidden">
+          <img id="iconPreviewImg" src="" style="width:80px;height:80px;object-fit:cover;border-radius:50%;" alt="アイコンプレビュー">
+          <button type="button" class="btn-action btn-danger" style="width:auto;padding:6px 14px;font-size:12px;margin-top:0;" onclick="clearSelectedImage('iconFileInput', 'iconPreviewBox', 'iconPreviewImg', 'icon')">
+            🗑️ 画像を取り消す
+          </button>
+        </div>
+        <label>自己紹介（広場のプロフィールに表示）</label>
+        <textarea id="bioInput" rows="3" placeholder="自己紹介文を入力してください"></textarea>
+        <button class="btn-action" onclick="handleSaveProfile()">プロフィール（アイコン・自己紹介）を保存</button>
+        <hr style="margin:15px 0;border:0;border-top:1px solid var(--border-color);">
+        <label>ユーザー名変更</label>
+        <input type="text" id="newUsernameInput" placeholder="新しいユーザー名">
+        <button class="btn-action" onclick="handleChangeUsername()">ユーザー名変更</button>
+        <hr style="margin:15px 0;border:0;border-top:1px solid var(--border-color);">
+        <label>パスワード変更</label>
+        <input type="password" id="oldPasswordInput" placeholder="現在のパスワード">
+        <input type="password" id="newPasswordInput" placeholder="新しいパスワード" style="margin-top:5px;">
+        <button class="btn-action" onclick="handleChangePassword()">パスワード変更</button>
+        <hr style="margin:15px 0;border:0;border-top:1px solid var(--border-color);">
+        <label>ダークモード</label>
+        <button class="btn-action btn-secondary" onclick="toggleDarkMode()">🌙 / ☀️ 切り替え</button>
+        <hr style="margin:15px 0;border:0;border-top:1px solid var(--border-color);">
+        <label style="color:#e74c3c;">アカウント削除</label>
+        <button class="btn-action btn-danger" onclick="handleDeleteAccount()">アカウント削除</button>
+      </div>
+
+      <!-- フレンドグループ管理カード -->
+      <div class="card">
+        <div style="font-size:16px;font-weight:bold;margin-bottom:5px;">🗂️ 送信先グループ分類管理</div>
+        <div style="font-size:12px;color:var(--sub-text);margin-bottom:10px;">
+          よく一緒にリンクを送る相手を自由にグループ分けできます。
+        </div>
+        <label>新しいグループ名</label>
+        <input type="text" id="newGroupNameInput" placeholder="例: 学校の友達、バイト先、家族">
+        <label>グループに入れるフレンドを選択</label>
+        <div id="groupMemberCheckList" style="max-height:150px;overflow-y:auto;border:1px solid var(--border-color);border-radius:8px;padding:8px;margin-top:5px;background:var(--input-bg);">
+          読み込み中...
+        </div>
+        <button class="btn-action" style="background:#9b51e0;" onclick="handleCreateFriendGroup()">➕ グループを作成する</button>
+        <hr style="margin:15px 0;border:0;border-top:1px solid var(--border-color);">
+        <div style="font-weight:bold;font-size:14px;margin-bottom:8px;">作成済みグループ一覧</div>
+        <div id="savedGroupsList">読み込み中...</div>
+      </div>
+
+      <!-- 送信履歴 -->
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+          <div style="font-size:16px;font-weight:bold;">📜 送信履歴</div>
+          <button class="btn-action btn-danger" style="width:auto;padding:6px 12px;font-size:12px;margin-top:0;" onclick="handleCancelAllSent()">
+            🗑️ すべて送信取り消し
+          </button>
+        </div>
+        <div id="sentHistoryList">読み込み中...</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- グループチャット新規作成モーダル -->
+  <div id="createGroupChatModal" class="modal-overlay hidden">
+    <div class="modal-content">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <h3 style="margin:0;">💬 グループチャット作成</h3>
+        <button onclick="closeCreateGroupChatModal()" style="background:none;border:none;cursor:pointer;font-size:18px;color:var(--text-color);">✖</button>
+      </div>
+      <label>グループチャット名</label>
+      <input type="text" id="groupChatNameInput" placeholder="例: 放課後メンバー、旅行計画">
+      <label>参加させるフレンドを選択（自分以外に2人以上）</label>
+      <div id="groupChatMemberSelectBox" style="max-height:200px;overflow-y:auto;border:1px solid var(--border-color);border-radius:8px;padding:10px;margin-top:5px;background:var(--input-bg);">
+        読み込み中...
+      </div>
+      <button class="btn-action" style="background:#9b51e0;" onclick="handleCreateGroupChat()">グループチャットを開始する</button>
+    </div>
+  </div>
+
+  <!-- 複数人グループチャット専用モーダル -->
+  <div id="groupChatModal" class="modal-overlay hidden">
+    <div class="chat-modal-content">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <div>
+          <div style="font-weight:bold;font-size:15px;">💬 <span id="activeGroupChatTitle"></span></div>
+          <div id="activeGroupChatMembers" style="font-size:11px;color:var(--sub-text);"></div>
+        </div>
+        <button onclick="closeGroupChat()" style="background:none;border:none;cursor:pointer;font-size:18px;color:var(--text-color);">✖</button>
+      </div>
+      <div id="groupChatBox" class="chat-box"></div>
+      <div style="display:flex;gap:6px;">
+        <input type="text" id="groupChatInput" placeholder="グループにメッセージ送信" style="margin-top:0;padding:8px;font-size:13px;">
+        <button class="btn-action" style="width:70px;margin-top:0;padding:8px;font-size:13px;background:#9b51e0;" onclick="sendGroupMessage()">送信</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 広場投稿モーダル -->
+  <div id="boardPostModal" class="modal-overlay hidden">
+    <div class="modal-content">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <h3 style="margin:0;">🌐 広場に投稿する</h3>
+        <button onclick="closeBoardPostModal()" style="background:none;border:none;cursor:pointer;font-size:18px;color:var(--text-color);">✖</button>
+      </div>
+      <label>メッセージ・コメント</label>
+      <textarea id="boardTextInput" rows="3" placeholder="みんなに共有したいこと"></textarea>
+      <label>URL（任意）</label>
+      <input type="text" id="boardUrlInput" placeholder="https://...">
+      <label>画像（任意・自動圧縮対応）</label>
+      <input type="file" id="boardFileInput" accept="image/*" style="margin-top:5px;" onchange="handleImageSelected('boardFileInput', 'boardPreviewBox', 'boardPreviewImg', 'board')">
+      <div id="boardPreviewBox" class="selected-img-box hidden">
+        <img id="boardPreviewImg" src="" alt="プレビュー">
+        <button type="button" class="btn-action btn-danger" style="width:auto;padding:6px 14px;font-size:12px;margin-top:0;" onclick="clearSelectedImage('boardFileInput', 'boardPreviewBox', 'boardPreviewImg', 'board')">
+          🗑️ 画像を取り消す
+        </button>
+      </div>
+      <button id="btnPostBoard" class="btn-action" style="background:#2ecc71;" onclick="handlePostBoard()">投稿する</button>
+    </div>
+  </div>
+
+  <!-- ユーザープロフィール＆過去投稿モーダル -->
+  <div id="profileModal" class="modal-overlay hidden">
+    <div class="modal-content">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <h3 style="margin:0;">👤 プロフィール</h3>
+        <button onclick="closeProfileModal()" style="background:none;border:none;cursor:pointer;font-size:18px;color:var(--text-color);">✖</button>
+      </div>
+      <div id="profileModalHeader" style="display:flex;align-items:center;gap:12px;margin-bottom:10px;"></div>
+      <div id="profileModalBio" style="font-size:13px;padding:10px;border-radius:8px;background:var(--input-bg);margin-bottom:10px;white-space:pre-wrap;"></div>
+      <div id="profileModalActionArea" style="margin-bottom:15px;"></div>
+      <hr style="border:0;border-top:1px solid var(--border-color);">
+      <div style="font-weight:bold;font-size:14px;margin:10px 0;">📝 過去の投稿一覧</div>
+      <div id="profileModalPosts">読み込み中...</div>
+    </div>
+  </div>
+
+  <!-- 1対1チャット専用モーダル -->
+  <div id="chatModal" class="modal-overlay hidden">
+    <div class="chat-modal-content">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <div style="font-weight:bold;font-size:15px;">💬 <span id="chatPartnerName"></span></div>
+        <button onclick="closeChat()" style="background:none;border:none;cursor:pointer;font-size:18px;color:var(--text-color);">✖</button>
+      </div>
+      <div id="chatBox" class="chat-box"></div>
+      <div style="display:flex;gap:6px;">
+        <input type="text" id="chatInput" placeholder="メッセージを入力" style="margin-top:0;padding:8px;font-size:13px;">
+        <button class="btn-action" style="width:70px;margin-top:0;padding:8px;font-size:13px;" onclick="sendChatMessage()">送信</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 受信者・グループ一括選択モーダル -->
+  <div id="receiverModal" class="modal-overlay hidden">
+    <div class="modal-content">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <h3 style="margin:0;">送信先選択</h3>
+        <button onclick="closeReceiverSelectModal()" style="background:none;border:none;cursor:pointer;font-size:18px;color:var(--text-color);">✖</button>
+      </div>
+      <div style="margin-top:10px;font-weight:bold;font-size:13px;color:#9b51e0;">🗂️ グループで一括選択（タップで追加）</div>
+      <div id="modalGroupChips" style="margin-top:5px;margin-bottom:12px;">読み込み中...</div>
+      <hr style="border:0;border-top:1px solid var(--border-color);">
+      <div style="margin-top:10px;font-weight:bold;font-size:13px;">👤 個別のフレンドから選択</div>
+      <div id="modalFriendList" style="margin-top:5px;">読み込み中...</div>
+      <button class="btn-action" onclick="closeReceiverSelectModal()">決定</button>
+    </div>
+  </div>
+
+  <!-- 管理者用：ログイン履歴＆利用停止モーダル -->
+  <div id="userLogModal" class="modal-overlay hidden">
+    <div class="modal-content">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <h3 style="margin:0;">👥 ログイン履歴・利用停止管理</h3>
+        <button onclick="closeUserLogModal()" style="background:none;border:none;cursor:pointer;font-size:18px;color:var(--text-color);">✖</button>
+      </div>
+      <div id="modalUserList">読み込み中...</div>
+      <button class="btn-action btn-secondary" onclick="closeUserLogModal()">閉じる</button>
+    </div>
+  </div>
+
+  <!-- 下部ナビゲーション -->
+  <div id="bottomNav" class="bottom-nav hidden">
+    <div id="nav-home" class="nav-item active" onclick="switchMainTab('home', this)">
+      <span class="nav-icon">🏠</span>
+      <span>ホーム</span>
+    </div>
+    <div id="nav-board" class="nav-item" onclick="switchMainTab('board', this)">
+      <span class="nav-icon">🌐</span>
+      <span>広場</span>
+    </div>
+    <div id="nav-inbox" class="nav-item" onclick="switchMainTab('inbox', this)">
+      <span class="nav-icon">📥</span>
+      <span id="unreadBadge" class="badge hidden" style="position:absolute;top:-2px;right:12px;"></span>
+      <span>受信箱</span>
+    </div>
+    <div id="nav-friends" class="nav-item" onclick="switchMainTab('friends', this)">
+      <span class="nav-icon">👥</span>
+      <span>フレンド</span>
+    </div>
+    <div id="nav-qa" class="nav-item" onclick="switchMainTab('qa', this)">
+      <span class="nav-icon">💬</span>
+      <span>Q&A</span>
+    </div>
+    <div id="nav-settings" class="nav-item" onclick="switchMainTab('settings', this)">
+      <span class="nav-icon">⚙️</span>
+      <span>設定</span>
+    </div>
+  </div>
+
+  <script src="./script.js"></script>
+</body>
+</html>

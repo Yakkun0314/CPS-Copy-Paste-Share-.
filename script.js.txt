@@ -1,0 +1,2323 @@
+// ==========================================
+// 静的Webアプリ用ローカルデータベース（localStorage）エンジン
+// ==========================================
+const DB_KEY = 'cps_static_db_v1';
+const ADMIN_ACCOUNT = 'yakugi';
+
+function generateUuid() {
+  if (typeof crypto !== 'undefined' && crypto.randomUUID) {
+    return crypto.randomUUID();
+  }
+  return 'id-' + Date.now() + '-' + Math.random().toString(36).substring(2, 10);
+}
+
+function getFormattedNow(dateObj) {
+  const d = dateObj || new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  return (
+    d.getFullYear() + '-' +
+    pad(d.getMonth() + 1) + '-' +
+    pad(d.getDate()) + ' ' +
+    pad(d.getHours()) + ':' +
+    pad(d.getMinutes()) + ':' +
+    pad(d.getSeconds())
+  );
+}
+
+function getThirtyDaysLaterFormatted() {
+  const d = new Date();
+  d.setDate(d.getDate() + 30);
+  return getFormattedNow(d);
+}
+
+function isAdminUser(username) {
+  return String(username) === ADMIN_ACCOUNT;
+}
+
+function loadDB() {
+  let db = null;
+  try {
+    db = JSON.parse(localStorage.getItem(DB_KEY));
+  } catch (e) {
+    db = null;
+  }
+  if (!db || !db.users) {
+    db = {
+      users: [],
+      messages: [],
+      announcements: [],
+      friends: [],
+      friendRequests: [],
+      follows: [],
+      friendGroups: [],
+      groupChats: [],
+      groupMessages: [],
+      qna: [],
+      features: [],
+      publicBoard: []
+    };
+  }
+  ensureDefaultAccounts(db);
+  return db;
+}
+
+function saveDB(db) {
+  try {
+    localStorage.setItem(DB_KEY, JSON.stringify(db));
+  } catch (e) {
+    alert('ブラウザの保存容量の上限に達しました。古い履歴や画像を削除してください。');
+  }
+}
+
+function ensureDefaultAccounts(db) {
+  let changed = false;
+  const now = getFormattedNow();
+  if (!db.users.some((u) => u.username === 'yakugi')) {
+    db.users.push({
+      username: 'yakugi',
+      password: '',
+      icon: '',
+      createdAt: now,
+      lastLogin: now,
+      suspendUntil: '',
+      bio: 'CPS管理人です。'
+    });
+    changed = true;
+  }
+  if (!db.users.some((u) => u.username === 'test3')) {
+    db.users.push({
+      username: 'test3',
+      password: '',
+      icon: '',
+      createdAt: now,
+      lastLogin: now,
+      suspendUntil: '',
+      bio: 'テスト用一般アカウントです。'
+    });
+    db.friends.push({ user: 'test3', friend: 'yakugi', isFavorite: true, createdAt: now });
+    db.friends.push({ user: 'yakugi', friend: 'test3', isFavorite: false, createdAt: now });
+    changed = true;
+  }
+  if (changed) saveDB(db);
+}
+
+// ==========================================
+// バックエンド互換API群（すべてブラウザ内で完結）
+// ==========================================
+const BackendAPI = {
+  registerUser(username, password) {
+    const db = loadDB();
+    if (db.users.some((u) => u.username === username)) {
+      return { success: false, msg: 'このユーザー名は既に使用されています。' };
+    }
+    if (db.users.some((u) => u.password && u.password === password)) {
+      return { success: false, msg: 'このパスワードは他のユーザーと重複しているため使用できません。別のパスワードを設定してください。' };
+    }
+    const now = getFormattedNow();
+    db.users.push({
+      username: username,
+      password: password,
+      icon: '',
+      createdAt: now,
+      lastLogin: now,
+      suspendUntil: '',
+      bio: ''
+    });
+
+    if (username !== ADMIN_ACCOUNT) {
+      db.friends.push({ user: username, friend: ADMIN_ACCOUNT, isFavorite: true, createdAt: now });
+      db.friends.push({ user: ADMIN_ACCOUNT, friend: username, isFavorite: false, createdAt: now });
+      const welcomeMsg = 'こんにちは！！管理人です！！このアプリはCPSという名であり、基本的にはリンクやファイルを送るためのツールですが、互いに友達登録すればメールができます。広場では、世界中の人が自由に投稿できます。そこで公開されるアカウントの自己紹介やアイコンが設定から自由に変更できます！！万が一、怪しい人から友達申請が来ても、任意で選べますし、削除もできるので安心してください！！';
+      db.messages.push({
+        id: generateUuid(),
+        sender: ADMIN_ACCOUNT,
+        receiver: username,
+        content: welcomeMsg,
+        type: 'chat',
+        memo: '管理人からの初回案内',
+        image: '',
+        date: now,
+        targetDate: '',
+        status: '未読',
+        isDeleted: false,
+        relatedId: ''
+      });
+    }
+    saveDB(db);
+    return { success: true, username: username, icon: '', bio: '' };
+  },
+
+  loginUser(username, password) {
+    const db = loadDB();
+    const nowObj = new Date();
+    const user = db.users.find((u) => u.username === username);
+    if (!user) {
+      return { success: false, msg: 'ユーザーが存在しません。' };
+    }
+    // デフォルトアカウントが初回パスワード未設定の場合は入力されたパスワードを初回登録
+    if (!user.password && (username === 'yakugi' || username === 'test3')) {
+      user.password = password;
+    }
+    if (user.password !== password) {
+      return { success: false, msg: 'パスワードが正しくありません。' };
+    }
+    if (user.suspendUntil) {
+      const sDate = new Date(user.suspendUntil.replace(/-/g, '/'));
+      if (sDate > nowObj) {
+        return {
+          success: false,
+          msg: 'アカウントは利用停止中です。\n解除予定日時: ' + user.suspendUntil
+        };
+      } else {
+        user.suspendUntil = '';
+      }
+    }
+    user.lastLogin = getFormattedNow(nowObj);
+    saveDB(db);
+    return {
+      success: true,
+      username: user.username,
+      icon: user.icon || '',
+      bio: user.bio || ''
+    };
+  },
+
+  getAllAppData(username, qaType) {
+    const db = loadDB();
+    const iconMap = {};
+    const nowObj = new Date();
+    const todayStr = getFormattedNow(nowObj).slice(0, 10);
+    let todayLogins = 0;
+    const adminUserList = [];
+
+    db.users.forEach((u) => {
+      iconMap[u.username] = u.icon || '';
+      if (isAdminUser(username)) {
+        if (u.lastLogin && u.lastLogin.indexOf(todayStr) === 0) todayLogins++;
+        let isSusp = false;
+        if (u.suspendUntil) {
+          const sDate = new Date(u.suspendUntil.replace(/-/g, '/'));
+          if (sDate > nowObj) isSusp = true;
+        }
+        adminUserList.push({
+          name: u.username,
+          lastLogin: u.lastLogin || '未ログイン',
+          isSuspended: isSusp,
+          suspendUntil: isSusp ? u.suspendUntil : ''
+        });
+      }
+    });
+
+    const inbox = [];
+    const sentHistory = [];
+    db.messages.forEach((m) => {
+      if (m.receiver === username && !m.isDeleted) {
+        let showMsg = true;
+        if (m.targetDate) {
+          const tDate = new Date(m.targetDate.replace(/-/g, '/'));
+          if (tDate > nowObj) showMsg = false;
+        }
+        if (showMsg) {
+          inbox.push({
+            id: m.id,
+            sender: m.sender,
+            content: m.content,
+            type: m.type,
+            memo: m.memo,
+            image: m.image,
+            date: m.date,
+            targetDate: m.targetDate,
+            status: m.status,
+            relatedId: m.relatedId || ''
+          });
+        }
+      }
+      if (m.sender === username && m.type !== 'follow_notify') {
+        sentHistory.push({
+          id: m.id,
+          receiver: m.receiver,
+          content: m.content,
+          memo: m.memo,
+          hasImage: Boolean(m.image),
+          type: m.type,
+          date: m.date,
+          targetDate: m.targetDate,
+          isDeleted: m.isDeleted
+        });
+      }
+    });
+
+    const announcements = [];
+    db.announcements.forEach((a) => {
+      if (a.date && new Date(a.date.replace(/-/g, '/')) > nowObj) return;
+      if (a.expireDate && new Date(a.expireDate.replace(/-/g, '/')) < nowObj) return;
+      if (a.deletedUsers && a.deletedUsers.includes(username)) return;
+      announcements.push({
+        id: a.id,
+        title: a.title,
+        body: a.body,
+        date: a.date,
+        expireDate: a.expireDate,
+        isRead: Boolean(a.readUsers && a.readUsers.includes(username))
+      });
+    });
+
+    const friends = db.friends
+      .filter((f) => f.user === username)
+      .map((f) => ({
+        name: f.friend,
+        icon: iconMap[f.friend] || '',
+        isFavorite: Boolean(f.isFavorite)
+      }))
+      .sort((x, y) => (y.isFavorite ? 1 : 0) - (x.isFavorite ? 1 : 0));
+
+    const friendRequests = db.friendRequests
+      .filter((r) => r.receiver === username && r.status === 'pending')
+      .map((r) => ({
+        id: r.id,
+        sender: r.sender,
+        senderIcon: iconMap[r.sender] || '',
+        date: r.date
+      }));
+
+    const groups = db.friendGroups
+      .filter((g) => g.owner === username)
+      .map((g) => ({
+        id: g.id,
+        name: g.name,
+        members: g.members || []
+      }));
+
+    const groupChats = db.groupChats
+      .filter((gc) => gc.members && gc.members.includes(username))
+      .map((gc) => ({
+        id: gc.id,
+        name: gc.name,
+        creator: gc.creator,
+        members: gc.members
+      }));
+
+    const boardSlice = db.publicBoard.slice(-50);
+    const board = boardSlice.map((b) => ({
+      id: b.id,
+      sender: b.sender,
+      senderIcon: iconMap[b.sender] || '',
+      text: b.text,
+      url: b.url,
+      image: b.image,
+      date: b.date,
+      likeCount: b.likes ? b.likes.length : 0,
+      isLiked: Boolean(b.likes && b.likes.includes(username))
+    }));
+
+    const targetQaArr = qaType === 'feature' ? db.features : db.qna;
+    const qaList = targetQaArr.map((q) => ({
+      id: q.id,
+      sender: q.sender,
+      title: q.title,
+      body: q.body,
+      reply: q.reply || '',
+      date: q.date
+    }));
+
+    let adminStats = null;
+    if (isAdminUser(username)) {
+      adminStats = {
+        totalUsers: db.users.length,
+        todayLogins: todayLogins,
+        totalMessages: db.messages.length,
+        userList: adminUserList
+      };
+    }
+
+    return {
+      inbox: inbox.reverse(),
+      sentHistory: sentHistory.reverse(),
+      announcements: announcements.reverse(),
+      friends: friends,
+      friendRequests: friendRequests.reverse(),
+      groups: groups,
+      groupChats: groupChats.reverse(),
+      board: board.reverse(),
+      qaList: qaList.reverse(),
+      adminStats: adminStats
+    };
+  },
+
+  checkUserSuspended(db, username) {
+    const user = db.users.find((u) => u.username === username);
+    if (user && user.suspendUntil) {
+      const sDate = new Date(user.suspendUntil.replace(/-/g, '/'));
+      if (sDate > new Date()) {
+        return { suspended: true, until: user.suspendUntil };
+      }
+    }
+    return { suspended: false };
+  },
+
+  updateUserProfile(username, iconBase64, bio) {
+    const db = loadDB();
+    const user = db.users.find((u) => u.username === username);
+    if (!user) return { success: false, msg: 'ユーザーが見つかりません。' };
+    if (iconBase64 !== null && iconBase64 !== undefined) user.icon = iconBase64;
+    if (bio !== null && bio !== undefined) user.bio = bio;
+    saveDB(db);
+    return {
+      success: true,
+      msg: 'プロフィールを更新しました。',
+      icon: user.icon || '',
+      bio: user.bio || ''
+    };
+  },
+
+  updateUsername(oldName, newName) {
+    const db = loadDB();
+    if (db.users.some((u) => u.username === newName)) {
+      return { success: false, msg: 'そのユーザー名は既に使用されています。' };
+    }
+    const user = db.users.find((u) => u.username === oldName);
+    if (user) user.username = newName;
+
+    db.messages.forEach((m) => {
+      if (m.sender === oldName) m.sender = newName;
+      if (m.receiver === oldName) m.receiver = newName;
+    });
+    db.friends.forEach((f) => {
+      if (f.user === oldName) f.user = newName;
+      if (f.friend === oldName) f.friend = newName;
+    });
+    db.friendRequests.forEach((r) => {
+      if (r.sender === oldName) r.sender = newName;
+      if (r.receiver === oldName) r.receiver = newName;
+    });
+    db.follows.forEach((fl) => {
+      if (fl.follower === oldName) fl.follower = newName;
+      if (fl.target === oldName) fl.target = newName;
+    });
+    db.friendGroups.forEach((g) => {
+      if (g.owner === oldName) g.owner = newName;
+      g.members = g.members.map((m) => (m === oldName ? newName : m));
+    });
+    db.groupChats.forEach((gc) => {
+      if (gc.creator === oldName) gc.creator = newName;
+      gc.members = gc.members.map((m) => (m === oldName ? newName : m));
+    });
+    db.groupMessages.forEach((gm) => {
+      if (gm.sender === oldName) gm.sender = newName;
+    });
+    db.qna.forEach((q) => { if (q.sender === oldName) q.sender = newName; });
+    db.features.forEach((f) => { if (f.sender === oldName) f.sender = newName; });
+    db.publicBoard.forEach((b) => {
+      if (b.sender === oldName) b.sender = newName;
+      if (b.likes) b.likes = b.likes.map((l) => (l === oldName ? newName : l));
+    });
+
+    saveDB(db);
+    return { success: true, newUsername: newName, msg: 'ユーザー名を変更しました。' };
+  },
+
+  updatePasswordWithConfirm(username, oldPassword, newPassword) {
+    const db = loadDB();
+    if (db.users.some((u) => u.password && u.password === newPassword)) {
+      return { success: false, msg: 'このパスワードは既に使用されているため設定できません。' };
+    }
+    const user = db.users.find((u) => u.username === username);
+    if (!user) return { success: false, msg: 'ユーザーが見つかりません。' };
+    if (user.password !== oldPassword) {
+      return { success: false, msg: '現在のパスワードが正しくありません。' };
+    }
+    user.password = newPassword;
+    saveDB(db);
+    return { success: true, msg: 'パスワードを変更しました。' };
+  },
+
+  getUserProfileAndPosts(viewerName, targetName) {
+    const db = loadDB();
+    const u = db.users.find((item) => item.username === targetName);
+    if (!u) return { success: false, msg: 'ユーザーが見つかりません。' };
+
+    const targetUser = { username: u.username, icon: u.icon || '', bio: u.bio || '' };
+    const followers = db.follows.filter((fl) => fl.target === targetName);
+    const followerCount = followers.length;
+    const isFollowing = followers.some((fl) => fl.follower === viewerName);
+
+    let friendStatus = 'none';
+    if (viewerName === targetName) {
+      friendStatus = 'self';
+    } else if (db.friends.some((f) => f.user === viewerName && f.friend === targetName)) {
+      friendStatus = 'friend';
+    } else if (db.friendRequests.some((r) => r.sender === viewerName && r.receiver === targetName && r.status === 'pending')) {
+      friendStatus = 'pending';
+    }
+
+    const posts = db.publicBoard
+      .filter((b) => b.sender === targetName)
+      .map((b) => ({
+        id: b.id,
+        sender: b.sender,
+        senderIcon: targetUser.icon,
+        text: b.text,
+        url: b.url,
+        image: b.image,
+        date: b.date,
+        likeCount: b.likes ? b.likes.length : 0,
+        isLiked: Boolean(b.likes && b.likes.includes(viewerName))
+      }))
+      .reverse();
+
+    return {
+      success: true,
+      profile: targetUser,
+      followerCount: followerCount,
+      isFollowing: isFollowing,
+      friendStatus: friendStatus,
+      posts: posts
+    };
+  },
+
+  toggleFollowUser(follower, targetUser) {
+    if (follower === targetUser) return { success: false, msg: '自分自身はフォローできません。' };
+    const db = loadDB();
+    const idx = db.follows.findIndex((fl) => fl.follower === follower && fl.target === targetUser);
+    if (idx !== -1) {
+      db.follows.splice(idx, 1);
+      saveDB(db);
+      return { success: true, isFollowing: false, msg: targetUser + ' さんのフォローを解除しました。' };
+    }
+    db.follows.push({ follower: follower, target: targetUser, createdAt: getFormattedNow() });
+    saveDB(db);
+    return { success: true, isFollowing: true, msg: targetUser + ' さんをフォローしました！' };
+  },
+
+  sendFriendRequest(sender, receiver) {
+    if (sender === receiver) return { success: false, msg: '自分自身には申請できません。' };
+    const db = loadDB();
+    if (db.friends.some((f) => f.user === sender && f.friend === receiver)) {
+      return { success: false, msg: '既にフレンドに登録されています。' };
+    }
+    if (db.friendRequests.some((r) => r.sender === sender && r.receiver === receiver && r.status === 'pending')) {
+      return { success: false, msg: '既にフレンド申請を送信済みです。' };
+    }
+    db.friendRequests.push({
+      id: generateUuid(),
+      sender: sender,
+      receiver: receiver,
+      status: 'pending',
+      date: getFormattedNow()
+    });
+    saveDB(db);
+    return { success: true, msg: receiver + ' さんにフレンド申請を送りました！' };
+  },
+
+  respondFriendRequest(username, reqId, accept) {
+    const db = loadDB();
+    const req = db.friendRequests.find((r) => r.id === reqId);
+    if (!req || req.receiver !== username) {
+      return { success: false, msg: '権限がありません。' };
+    }
+    if (accept) {
+      req.status = 'accepted';
+      const now = getFormattedNow();
+      if (!db.friends.some((f) => f.user === req.receiver && f.friend === req.sender)) {
+        db.friends.push({ user: req.receiver, friend: req.sender, isFavorite: false, createdAt: now });
+      }
+      if (!db.friends.some((f) => f.user === req.sender && f.friend === req.receiver)) {
+        db.friends.push({ user: req.sender, friend: req.receiver, isFavorite: false, createdAt: now });
+      }
+      saveDB(db);
+      return { success: true, msg: req.sender + ' さんのフレンド申請を承認しました！' };
+    } else {
+      req.status = 'rejected';
+      saveDB(db);
+      return { success: true, msg: 'フレンド申請を辞退しました。' };
+    }
+  },
+
+  removeFriend(username, friendName) {
+    if (isAdminUser(friendName) || isAdminUser(username)) {
+      return { success: false, msg: '管理人とのフレンド関係は削除できません。' };
+    }
+    const db = loadDB();
+    const before = db.friends.length;
+    db.friends = db.friends.filter(
+      (f) => !((f.user === username && f.friend === friendName) || (f.user === friendName && f.friend === username))
+    );
+    if (db.friends.length < before) {
+      saveDB(db);
+      return { success: true, msg: friendName + ' さんを友達リストから削除しました。' };
+    }
+    return { success: false, msg: '見つかりません。' };
+  },
+
+  saveFriendGroup(owner, groupName, members) {
+    if (!groupName || !String(groupName).trim()) {
+      return { success: false, msg: 'グループ名を入力してください。' };
+    }
+    if (!members || members.length === 0) {
+      return { success: false, msg: 'メンバーを選択してください。' };
+    }
+    const db = loadDB();
+    db.friendGroups.push({
+      id: generateUuid(),
+      owner: owner,
+      name: String(groupName).trim(),
+      members: members,
+      createdAt: getFormattedNow()
+    });
+    saveDB(db);
+    return { success: true, msg: 'グループ「' + String(groupName).trim() + '」を作成しました！' };
+  },
+
+  deleteFriendGroup(owner, groupId) {
+    const db = loadDB();
+    const idx = db.friendGroups.findIndex((g) => g.id === groupId && g.owner === owner);
+    if (idx !== -1) {
+      db.friendGroups.splice(idx, 1);
+      saveDB(db);
+      return { success: true, msg: 'グループを削除しました。' };
+    }
+    return { success: false, msg: '削除権限がありません。' };
+  },
+
+  createGroupChat(creator, groupName, selectedMembers) {
+    if (!groupName || !String(groupName).trim()) {
+      return { success: false, msg: 'グループチャット名を入力してください。' };
+    }
+    if (!selectedMembers || selectedMembers.length < 2) {
+      return { success: false, msg: 'グループチャットを作成するには、自分以外に2人以上のフレンドを選択してください。' };
+    }
+    const allMembers = [String(creator)];
+    selectedMembers.forEach((m) => {
+      const s = String(m).trim();
+      if (s && !allMembers.includes(s)) allMembers.push(s);
+    });
+    const db = loadDB();
+    const groupId = generateUuid();
+    const now = getFormattedNow();
+    db.groupChats.push({
+      id: groupId,
+      name: String(groupName).trim(),
+      creator: creator,
+      members: allMembers,
+      createdAt: now
+    });
+    db.groupMessages.push({
+      id: generateUuid(),
+      groupId: groupId,
+      sender: 'システム',
+      content: creator + ' さんがグループチャット「' + String(groupName).trim() + '」を作成しました（メンバー: ' + allMembers.join(', ') + '）',
+      date: now
+    });
+    saveDB(db);
+    return { success: true, msg: 'グループチャット「' + String(groupName).trim() + '」を作成しました！' };
+  },
+
+  getGroupChatHistory(username, groupId) {
+    const db = loadDB();
+    const gc = db.groupChats.find((g) => g.id === groupId);
+    if (!gc || !gc.members.includes(username)) return [];
+    const iconMap = {};
+    db.users.forEach((u) => { iconMap[u.username] = u.icon || ''; });
+
+    return db.groupMessages
+      .filter((gm) => gm.groupId === groupId)
+      .map((gm) => ({
+        sender: gm.sender,
+        senderIcon: iconMap[gm.sender] || '',
+        content: gm.content,
+        date: gm.date
+      }));
+  },
+
+  sendGroupChatMessage(sender, groupId, content) {
+    const db = loadDB();
+    const status = this.checkUserSuspended(db, sender);
+    if (status.suspended) {
+      return { success: false, msg: '利用停止中のため送信できません（解除: ' + status.until + '）' };
+    }
+    if (!content || !String(content).trim()) {
+      return { success: false, msg: 'メッセージを入力してください。' };
+    }
+    db.groupMessages.push({
+      id: generateUuid(),
+      groupId: groupId,
+      sender: sender,
+      content: String(content).trim(),
+      date: getFormattedNow()
+    });
+    saveDB(db);
+    return { success: true };
+  },
+
+  leaveOrDeleteGroupChat(username, groupId) {
+    const db = loadDB();
+    const idx = db.groupChats.findIndex((g) => g.id === groupId);
+    if (idx === -1) return { success: false, msg: 'グループが見つかりません。' };
+    const gc = db.groupChats[idx];
+    if (gc.creator === username) {
+      db.groupChats.splice(idx, 1);
+      saveDB(db);
+      return { success: true, msg: 'グループチャットを削除しました。' };
+    } else {
+      gc.members = gc.members.filter((m) => m !== username);
+      saveDB(db);
+      return { success: true, msg: 'グループチャットから退出しました。' };
+    }
+  },
+
+  sendBatchMessages(sender, receivers, content, type, memo, imageBase64, targetDate) {
+    const db = loadDB();
+    const status = this.checkUserSuspended(db, sender);
+    if (status.suspended) {
+      return { success: false, msg: '利用停止中のため送信できません（解除: ' + status.until + '）' };
+    }
+    if (!receivers || receivers.length === 0) {
+      return { success: false, msg: '送信相手が選択されていません。' };
+    }
+    if (!content && !memo && !imageBase64) {
+      return { success: false, msg: 'URL、メモ、または画像のいずれかを入力してください。' };
+    }
+    const now = getFormattedNow();
+    let formattedTargetDate = '';
+    if (targetDate) {
+      formattedTargetDate = targetDate.replace('T', ' ');
+      if (formattedTargetDate.length === 16) formattedTargetDate += ':00';
+    }
+    const uniqueReceivers = [...new Set(receivers)];
+    uniqueReceivers.forEach((receiver) => {
+      db.messages.push({
+        id: generateUuid(),
+        sender: sender,
+        receiver: receiver,
+        content: content || '',
+        type: type || 'link',
+        memo: memo || '',
+        image: imageBase64 || '',
+        date: now,
+        targetDate: formattedTargetDate,
+        status: '未読',
+        isDeleted: false,
+        relatedId: ''
+      });
+    });
+    saveDB(db);
+    return { success: true, msg: uniqueReceivers.length + '件の送信が完了しました。' };
+  },
+
+  sendMessage(sender, receiver, content, type, memo, imageBase64, targetDate) {
+    return this.sendBatchMessages(sender, [receiver], content, type, memo, imageBase64, targetDate);
+  },
+
+  markAsRead(msgId) {
+    const db = loadDB();
+    const msg = db.messages.find((m) => m.id === msgId);
+    if (msg) {
+      msg.status = '既読';
+      saveDB(db);
+    }
+    return { success: true };
+  },
+
+  getChatHistory(user1, user2) {
+    const db = loadDB();
+    const now = new Date();
+    return db.messages
+      .filter((m) => {
+        if (m.type !== 'chat' || m.isDeleted) return false;
+        if (m.targetDate && new Date(m.targetDate.replace(/-/g, '/')) > now) return false;
+        return (m.sender === user1 && m.receiver === user2) || (m.sender === user2 && m.receiver === user1);
+      })
+      .map((m) => ({
+        sender: m.sender,
+        content: m.content,
+        date: m.date
+      }));
+  },
+
+  cancelSentMessage(username, msgId) {
+    const db = loadDB();
+    const msg = db.messages.find((m) => m.id === msgId);
+    if (msg && msg.sender === username) {
+      msg.isDeleted = true;
+      saveDB(db);
+      return { success: true, msg: '送信を取り消しました。' };
+    }
+    return { success: false, msg: '取り消し権限がありません。' };
+  },
+
+  cancelAllSentMessages(username) {
+    const db = loadDB();
+    let count = 0;
+    db.messages.forEach((m) => {
+      if (m.sender === username && m.type !== 'follow_notify' && !m.isDeleted) {
+        m.isDeleted = true;
+        count++;
+      }
+    });
+    saveDB(db);
+    return { success: true, msg: count + '件の送信履歴をすべて取り消しました。' };
+  },
+
+  postToPublicBoard(username, text, url, imageBase64) {
+    const db = loadDB();
+    const status = this.checkUserSuspended(db, username);
+    if (status.suspended) {
+      return { success: false, msg: '利用停止中のため投稿できません（解除: ' + status.until + '）' };
+    }
+    if (!text && !url && !imageBase64) {
+      return { success: false, msg: 'メッセージ、URL、または画像を入力してください。' };
+    }
+    const postId = generateUuid();
+    const now = getFormattedNow();
+    db.publicBoard.push({
+      id: postId,
+      sender: username,
+      text: text || '',
+      url: url || '',
+      image: imageBase64 || '',
+      date: now,
+      likes: []
+    });
+
+    const previewSnippet = text ? (text.length > 30 ? text.substring(0, 30) + '...' : text) : (url || '画像投稿');
+    db.follows
+      .filter((fl) => fl.target === username)
+      .forEach((fl) => {
+        db.messages.push({
+          id: generateUuid(),
+          sender: username,
+          receiver: fl.follower,
+          content: '🔔 フォロー中の ' + username + ' さんが広場に新しく投稿しました！（タップして投稿を見る）',
+          type: 'follow_notify',
+          memo: previewSnippet,
+          image: '',
+          date: now,
+          targetDate: '',
+          status: '未読',
+          isDeleted: false,
+          relatedId: postId
+        });
+      });
+
+    saveDB(db);
+    return { success: true, msg: '広場に投稿しました！' };
+  },
+
+  toggleBoardLike(username, postId) {
+    const db = loadDB();
+    const post = db.publicBoard.find((b) => b.id === postId);
+    if (!post) return { success: false };
+    if (!post.likes) post.likes = [];
+    const idx = post.likes.indexOf(username);
+    if (idx === -1) {
+      post.likes.push(username);
+    } else {
+      post.likes.splice(idx, 1);
+    }
+    saveDB(db);
+    return { success: true, count: post.likes.length, isLiked: idx === -1 };
+  },
+
+  deletePublicBoardPost(username, postId) {
+    const db = loadDB();
+    const idx = db.publicBoard.findIndex((b) => b.id === postId);
+    if (idx !== -1 && (isAdminUser(username) || db.publicBoard[idx].sender === username)) {
+      db.publicBoard.splice(idx, 1);
+      saveDB(db);
+      return { success: true, msg: '投稿を削除しました。' };
+    }
+    return { success: false, msg: '削除権限がありません。' };
+  },
+
+  addFriend(username, friendName) {
+    if (username === friendName) return { success: false, msg: '自分自身を追加することはできません。' };
+    const db = loadDB();
+    if (!db.users.some((u) => u.username === friendName)) {
+      return { success: false, msg: '指定されたユーザーが存在しません。' };
+    }
+    if (db.friends.some((f) => f.user === username && f.friend === friendName)) {
+      return { success: false, msg: '既に知り合いに登録されています。' };
+    }
+    db.friends.push({
+      user: username,
+      friend: friendName,
+      isFavorite: false,
+      createdAt: getFormattedNow()
+    });
+    saveDB(db);
+    return { success: true, msg: friendName + ' さんを登録しました。' };
+  },
+
+  toggleFavorite(username, friendName) {
+    const db = loadDB();
+    const f = db.friends.find((item) => item.user === username && item.friend === friendName);
+    if (f) {
+      f.isFavorite = !f.isFavorite;
+      saveDB(db);
+      return { success: true };
+    }
+    return { success: false };
+  },
+
+  sendGlobalAnnouncement(adminUser, title, body, targetDate) {
+    if (!isAdminUser(adminUser)) return { success: false, msg: '管理者権限が必要です。' };
+    const db = loadDB();
+    const now = getFormattedNow();
+    let publishDate = now;
+    if (targetDate) {
+      publishDate = targetDate.replace('T', ' ');
+      if (publishDate.length === 16) publishDate += ':00';
+    }
+    db.announcements.push({
+      id: generateUuid(),
+      title: title,
+      body: body,
+      date: publishDate,
+      expireDate: getThirtyDaysLaterFormatted(),
+      readUsers: [],
+      deletedUsers: []
+    });
+    saveDB(db);
+    return { success: true, msg: '全体お知らせを配信しました。（有効期限: 30日間）' };
+  },
+
+  markAnnouncementRead(username, annoId) {
+    const db = loadDB();
+    const a = db.announcements.find((item) => item.id === annoId);
+    if (a) {
+      if (!a.readUsers) a.readUsers = [];
+      if (!a.readUsers.includes(username)) a.readUsers.push(username);
+      saveDB(db);
+    }
+    return { success: true };
+  },
+
+  deleteAnnouncementForUser(username, annoId) {
+    const db = loadDB();
+    const a = db.announcements.find((item) => item.id === annoId);
+    if (!a || !a.readUsers || !a.readUsers.includes(username)) {
+      return { success: false, msg: '削除する前に一度「確認しました」ボタンを押してください。' };
+    }
+    if (!a.deletedUsers) a.deletedUsers = [];
+    if (!a.deletedUsers.includes(username)) a.deletedUsers.push(username);
+    saveDB(db);
+    return { success: true, msg: 'お知らせを削除しました。' };
+  },
+
+  postQnaOrFeature(username, type, title, body) {
+    const db = loadDB();
+    const status = this.checkUserSuspended(db, username);
+    if (status.suspended) {
+      return { success: false, msg: '利用停止中のため投稿できません（解除: ' + status.until + '）' };
+    }
+    const targetArr = type === 'feature' ? db.features : db.qna;
+    targetArr.push({
+      id: generateUuid(),
+      sender: username,
+      title: title,
+      body: body,
+      reply: '',
+      date: getFormattedNow()
+    });
+    saveDB(db);
+    return { success: true, msg: '投稿が完了しました。' };
+  },
+
+  replyQnaOrFeature(adminUser, type, itemId, replyText) {
+    if (!isAdminUser(adminUser)) return { success: false, msg: '管理者権限が必要です。' };
+    const db = loadDB();
+    const targetArr = type === 'feature' ? db.features : db.qna;
+    const item = targetArr.find((q) => q.id === itemId);
+    if (item) {
+      item.reply = replyText;
+      saveDB(db);
+    }
+    return { success: true, msg: '返信を保存しました。' };
+  },
+
+  deleteQnaOrFeature(adminUser, type, itemId) {
+    if (!isAdminUser(adminUser)) return { success: false, msg: '管理者権限が必要です。' };
+    const db = loadDB();
+    const key = type === 'feature' ? 'features' : 'qna';
+    db[key] = db[key].filter((q) => q.id !== itemId);
+    saveDB(db);
+    return { success: true, msg: '削除しました。' };
+  },
+
+  setUserSuspension(adminUser, targetUser, durationHours) {
+    if (!isAdminUser(adminUser)) return { success: false, msg: '権限がありません。' };
+    if (isAdminUser(targetUser)) return { success: false, msg: '管理者は停止できません。' };
+    const db = loadDB();
+    const user = db.users.find((u) => u.username === targetUser);
+    if (!user) return { success: false, msg: 'ユーザーが見つかりません。' };
+
+    if (durationHours === 0) {
+      user.suspendUntil = '';
+      saveDB(db);
+      return { success: true, msg: targetUser + ' さんの利用停止を解除しました。' };
+    } else {
+      const until = new Date();
+      until.setHours(until.getHours() + Number(durationHours));
+      const untilStr = getFormattedNow(until);
+      user.suspendUntil = untilStr;
+      saveDB(db);
+      return { success: true, msg: targetUser + ' さんを ' + untilStr + ' まで利用停止にしました。' };
+    }
+  },
+
+  deleteAccount(username) {
+    const db = loadDB();
+    db.users = db.users.filter((u) => u.username !== username);
+    db.messages = db.messages.filter((m) => m.sender !== username && m.receiver !== username);
+    db.friends = db.friends.filter((f) => f.user !== username && f.friend !== username);
+    db.friendRequests = db.friendRequests.filter((r) => r.sender !== username && r.receiver !== username);
+    db.follows = db.follows.filter((fl) => fl.follower !== username && fl.target !== username);
+    db.friendGroups = db.friendGroups.filter((g) => g.owner !== username);
+    db.qna = db.qna.filter((q) => q.sender !== username);
+    db.features = db.features.filter((f) => f.sender !== username);
+    db.publicBoard = db.publicBoard.filter((b) => b.sender !== username);
+    saveDB(db);
+    return { success: true, msg: 'アカウントを削除しました。' };
+  }
+};
+
+// ==========================================
+// UI制御・画面描画ロジック
+// ==========================================
+var currentUser = null;
+var selectedReceivers = [];
+var currentChatPartner = null;
+var currentGroupChat = null;
+var isRegisterMode = false;
+var activeQaType = 'qa';
+var autoRefreshTimer = null;
+var cachedAdminUsers = [];
+var currentViewingProfileUser = null;
+var cachedFriends = [];
+var cachedGroups = [];
+var cachedGroupChats = [];
+var pendingScrollPostId = null;
+var isRefreshing = false;
+
+var compressedImages = {
+  msg: '',
+  board: '',
+  icon: ''
+};
+
+var EYE_OPEN_SVG = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>';
+var EYE_SLASH_SVG = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>';
+
+window.onload = function() {
+  loadDB(); // 初期アカウントの保証
+  renderSavedAccountsList();
+  var saved = localStorage.getItem("cps_user");
+  if (saved) {
+    currentUser = JSON.parse(saved);
+    showApp();
+  }
+};
+
+function isAdmin(name) {
+  return String(name) === ADMIN_ACCOUNT;
+}
+
+// ==========================================
+// 画像自動圧縮＆取り消し処理
+// ==========================================
+function compressImageFile(file, maxDim, maxChars, callback) {
+  var reader = new FileReader();
+  reader.onload = function(e) {
+    var img = new Image();
+    img.onload = function() {
+      var canvas = document.createElement('canvas');
+      var ctx = canvas.getContext('2d');
+      var width = img.width;
+      var height = img.height;
+      if (width > maxDim || height > maxDim) {
+        if (width > height) {
+          height = Math.round(height * (maxDim / width));
+          width = maxDim;
+        } else {
+          width = Math.round(width * (maxDim / height));
+          height = maxDim;
+        }
+      }
+      canvas.width = width;
+      canvas.height = height;
+      ctx.drawImage(img, 0, 0, width, height);
+      var quality = 0.75;
+      var dataUrl = canvas.toDataURL('image/jpeg', quality);
+      while (dataUrl.length > maxChars && quality > 0.15) {
+        quality -= 0.15;
+        dataUrl = canvas.toDataURL('image/jpeg', quality);
+      }
+      while (dataUrl.length > maxChars && canvas.width > 120) {
+        canvas.width = Math.round(canvas.width * 0.7);
+        canvas.height = Math.round(canvas.height * 0.7);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        dataUrl = canvas.toDataURL('image/jpeg', 0.5);
+      }
+      callback(dataUrl);
+    };
+    img.src = e.target.result;
+  };
+  reader.readAsDataURL(file);
+}
+
+function handleImageSelected(inputId, boxId, imgId, key) {
+  var input = document.getElementById(inputId);
+  if (!input.files || input.files.length === 0) {
+    clearSelectedImage(inputId, boxId, imgId, key);
+    return;
+  }
+  var maxDim = (key === 'icon') ? 200 : 720;
+  var maxChars = 42000;
+  compressImageFile(input.files[0], maxDim, maxChars, function(compressedBase64) {
+    compressedImages[key] = compressedBase64;
+    document.getElementById(imgId).src = compressedBase64;
+    document.getElementById(boxId).classList.remove('hidden');
+  });
+}
+
+function clearSelectedImage(inputId, boxId, imgId, key) {
+  var input = document.getElementById(inputId);
+  if (input) input.value = '';
+  compressedImages[key] = '';
+  var img = document.getElementById(imgId);
+  if (img) img.src = '';
+  var box = document.getElementById(boxId);
+  if (box) box.classList.add('hidden');
+}
+
+// ==========================================
+// 過去ログインアカウント選択
+// ==========================================
+function saveAccountToHistory(username, password) {
+  var list = [];
+  try {
+    list = JSON.parse(localStorage.getItem("cps_account_list") || "[]");
+  } catch (e) { list = []; }
+  list = list.filter(function(item) { return item.u !== username; });
+  list.unshift({ u: username, p: password });
+  if (list.length > 10) list = list.slice(0, 10);
+  localStorage.setItem("cps_account_list", JSON.stringify(list));
+  renderSavedAccountsList();
+}
+
+function renderSavedAccountsList() {
+  var container = document.getElementById('savedAccountsDropdown');
+  var list = [];
+  try {
+    list = JSON.parse(localStorage.getItem("cps_account_list") || "[]");
+  } catch (e) { list = []; }
+  if (list.length === 0) {
+    container.innerHTML = '<div style="padding:10px;font-size:12px;color:var(--sub-text);">保存済みのアカウントはありません。</div>';
+    return;
+  }
+  var html = '';
+  list.forEach(function(acc) {
+    html += '<div class="saved-account-item" onclick="selectSavedAccount(\'' + escapeHtml(acc.u) + '\', \'' + escapeHtml(acc.p) + '\')">';
+    html += '<span>👤 <strong>' + escapeHtml(acc.u) + '</strong></span>';
+    html += '<span style="font-size:11px;color:#3498db;">選択する</span>';
+    html += '</div>';
+  });
+  container.innerHTML = html;
+}
+
+function toggleSavedAccountsDropdown() {
+  var box = document.getElementById('savedAccountsDropdown');
+  renderSavedAccountsList();
+  box.classList.toggle('hidden');
+}
+
+function selectSavedAccount(u, p) {
+  document.getElementById('loginUser').value = u;
+  document.getElementById('loginPass').value = p;
+  document.getElementById('savedAccountsDropdown').classList.add('hidden');
+}
+
+function escapeHtml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function switchAuthTab(isRegister) {
+  isRegisterMode = isRegister;
+  document.getElementById('tabLogin').classList.toggle('active', !isRegister);
+  document.getElementById('tabRegister').classList.toggle('active', isRegister);
+  document.getElementById('confirmGroup').classList.toggle('hidden', !isRegister);
+  document.getElementById('savedAccountSection').classList.toggle('hidden', isRegister);
+  document.getElementById('authBtn').innerText = isRegister ? "アカウントを作成する" : "ログインする";
+  validateAuthForm();
+}
+
+function togglePasswordVisibility(id, btn) {
+  var input = document.getElementById(id);
+  if (input.type === "password") {
+    input.type = "text";
+    btn.innerHTML = EYE_SLASH_SVG;
+  } else {
+    input.type = "password";
+    btn.innerHTML = EYE_OPEN_SVG;
+  }
+}
+
+function validateAuthForm() {
+  if (!isRegisterMode) {
+    document.getElementById('authBtn').disabled = false;
+    return;
+  }
+  var check = document.getElementById('termsCheck').checked;
+  document.getElementById('authBtn').disabled = !check;
+}
+
+function handleAuth() {
+  var u = document.getElementById('loginUser').value.trim();
+  var p = document.getElementById('loginPass').value.trim();
+  if (!u || !p) {
+    alert("ユーザー名とパスワードを入力してください。");
+    return;
+  }
+  var authBtn = document.getElementById('authBtn');
+  authBtn.disabled = true;
+  authBtn.innerText = "処理中...";
+
+  if (isRegisterMode) {
+    var p2 = document.getElementById('loginPassConfirm').value.trim();
+    if (p !== p2) {
+      authBtn.disabled = false;
+      authBtn.innerText = "アカウントを作成する";
+      alert("パスワードが一致しません。");
+      return;
+    }
+    var res = BackendAPI.registerUser(u, p);
+    authBtn.disabled = false;
+    authBtn.innerText = "アカウントを作成する";
+    if (res.success) saveAccountToHistory(u, p);
+    onAuthResult(res);
+  } else {
+    var res = BackendAPI.loginUser(u, p);
+    authBtn.disabled = false;
+    authBtn.innerText = "ログインする";
+    if (res.success) saveAccountToHistory(u, p);
+    onAuthResult(res);
+  }
+}
+
+function onAuthResult(res) {
+  if (res.success) {
+    currentUser = { name: res.username, icon: res.icon || '', bio: res.bio || '' };
+    localStorage.setItem("cps_user", JSON.stringify(currentUser));
+    showApp();
+  } else {
+    alert(res.msg);
+  }
+}
+
+function showApp() {
+  document.getElementById('loginScreen').classList.add('hidden');
+  document.getElementById('appContainer').classList.remove('hidden');
+  document.getElementById('bottomNav').classList.remove('hidden');
+  document.getElementById('currentUserName').innerText = currentUser.name;
+  document.getElementById('bioInput').value = currentUser.bio || '';
+  updateAvatarDisplay(document.getElementById('myAvatar'), currentUser.icon, currentUser.name);
+  if (isAdmin(currentUser.name)) {
+    document.getElementById('adminDashboard').classList.remove('hidden');
+  } else {
+    document.getElementById('adminDashboard').classList.add('hidden');
+  }
+  refreshAllData();
+  startAutoRefresh();
+}
+
+function startAutoRefresh() {
+  if (autoRefreshTimer) clearInterval(autoRefreshTimer);
+  autoRefreshTimer = setInterval(function() {
+    if (!currentUser) return;
+    refreshAllData();
+    if (currentChatPartner) loadChatMessages();
+    if (currentGroupChat) loadGroupChatMessages();
+  }, 15000);
+}
+
+function logout() {
+  if (autoRefreshTimer) clearInterval(autoRefreshTimer);
+  localStorage.removeItem("cps_user");
+  currentUser = null;
+  currentChatPartner = null;
+  currentGroupChat = null;
+  selectedReceivers = [];
+  cachedFriends = [];
+  cachedGroups = [];
+  cachedGroupChats = [];
+  document.getElementById('appContainer').classList.add('hidden');
+  document.getElementById('bottomNav').classList.add('hidden');
+  document.getElementById('chatModal').classList.add('hidden');
+  document.getElementById('groupChatModal').classList.add('hidden');
+  document.getElementById('createGroupChatModal').classList.add('hidden');
+  document.getElementById('profileModal').classList.add('hidden');
+  document.getElementById('boardPostModal').classList.add('hidden');
+  document.getElementById('loginScreen').classList.remove('hidden');
+  document.getElementById('savedAccountsDropdown').classList.add('hidden');
+  renderSavedAccountsList();
+}
+
+function updateAvatarDisplay(el, iconBase64, name) {
+  if (iconBase64) {
+    el.innerHTML = '<img src="' + iconBase64 + '" style="width:100%;height:100%;object-fit:cover;border-radius:50%;">';
+  } else {
+    el.innerText = name ? name.charAt(0) : "👤";
+  }
+}
+
+function switchMainTab(tabName, el) {
+  var tabs = document.querySelectorAll('.page-tab');
+  tabs.forEach(function(t) { t.classList.add('hidden'); });
+  document.getElementById('tab-' + tabName).classList.remove('hidden');
+  var navs = document.querySelectorAll('.nav-item');
+  navs.forEach(function(n) { n.classList.remove('active'); });
+  if (el) {
+    el.classList.add('active');
+  } else {
+    var targetNav = document.getElementById('nav-' + tabName);
+    if (targetNav) targetNav.classList.add('active');
+  }
+  if (tabName === 'board' && pendingScrollPostId) {
+    refreshAllData();
+  }
+}
+
+function refreshAllData(showDoneAlert) {
+  if (!currentUser || isRefreshing) return;
+  isRefreshing = true;
+  var data = BackendAPI.getAllAppData(currentUser.name, activeQaType);
+  isRefreshing = false;
+  if (!data) return;
+
+  cachedFriends = data.friends || [];
+  cachedGroups = data.groups || [];
+  cachedGroupChats = data.groupChats || [];
+  renderInbox(data.inbox || []);
+  renderSentHistory(data.sentHistory || []);
+  renderAnnouncements(data.announcements || []);
+  renderFriends(cachedFriends);
+  renderGroupChats(cachedGroupChats);
+  renderFriendRequests(data.friendRequests || []);
+  renderFriendGroups(cachedGroups);
+  renderPublicBoard(data.board || []);
+  renderQa(data.qaList || []);
+
+  if (data.adminStats && isAdmin(currentUser.name)) {
+    document.getElementById('dashTotalUsers').innerText = data.adminStats.totalUsers;
+    document.getElementById('dashTodayLogins').innerText = data.adminStats.todayLogins;
+    document.getElementById('dashTotalMessages').innerText = data.adminStats.totalMessages;
+    cachedAdminUsers = data.adminStats.userList || [];
+    if (!document.getElementById('userLogModal').classList.contains('hidden')) {
+      renderModalUserList();
+    }
+  }
+  if (showDoneAlert) {
+    alert("データを更新しました。");
+  }
+}
+
+function manualRefresh() {
+  refreshAllData(true);
+  if (currentChatPartner) loadChatMessages();
+  if (currentGroupChat) loadGroupChatMessages();
+}
+
+// =========================
+// 管理者専用機能（yakugi のみ）
+// =========================
+function exportAllDataAsJson() {
+  const db = loadDB();
+  const blob = new Blob([JSON.stringify(db, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'cps_backup_' + getFormattedNow().replace(/[: ]/g, '_') + '.json';
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+function openUserLogModal() {
+  document.getElementById('userLogModal').classList.remove('hidden');
+  renderModalUserList();
+}
+
+function closeUserLogModal() {
+  document.getElementById('userLogModal').classList.add('hidden');
+}
+
+function renderModalUserList() {
+  var container = document.getElementById('modalUserList');
+  if (!cachedAdminUsers || cachedAdminUsers.length === 0) {
+    container.innerHTML = '<p>ユーザー情報がありません。</p>';
+    return;
+  }
+  var html = '';
+  cachedAdminUsers.forEach(function(u) {
+    html += '<div class="user-manage-row">';
+    html += '<div><strong>' + escapeHtml(u.name) + '</strong> <span style="font-size:12px;color:var(--sub-text);">最終: ' + escapeHtml(u.lastLogin) + '</span></div>';
+    if (!isAdmin(u.name)) {
+      if (u.isSuspended) {
+        html += '<div style="font-size:12px;color:#e74c3c;font-weight:bold;">⛔ 停止中（〜' + escapeHtml(u.suspendUntil) + '）</div>';
+      }
+      html += '<div class="suspend-btns">';
+      html += '<button style="background:#e67e22;" onclick="handleSuspendUser(\'' + escapeHtml(u.name) + '\', 1)">1時間停止</button>';
+      html += '<button style="background:#d35400;" onclick="handleSuspendUser(\'' + escapeHtml(u.name) + '\', 24)">1日停止</button>';
+      html += '<button style="background:#c0392b;" onclick="handleSuspendUser(\'' + escapeHtml(u.name) + '\', 168)">1週間停止</button>';
+      if (u.isSuspended) {
+        html += '<button style="background:#27ae60;" onclick="handleSuspendUser(\'' + escapeHtml(u.name) + '\', 0)">停止解除</button>';
+      }
+      html += '</div>';
+    }
+    html += '</div>';
+  });
+  container.innerHTML = html;
+}
+
+function handleSuspendUser(targetUser, hours) {
+  var label = hours === 0 ? '利用停止を解除' : (hours + '時間の利用停止に');
+  if (!confirm(targetUser + ' さんを' + label + 'しますか？')) return;
+  var res = BackendAPI.setUserSuspension(currentUser.name, targetUser, hours);
+  alert(res.msg);
+  refreshAllData();
+}
+
+// =========================
+// 複数人グループチャット機能
+// =========================
+function renderGroupChats(list) {
+  var container = document.getElementById('groupChatList');
+  if (!list || list.length === 0) {
+    container.innerHTML = '<p style="font-size:13px;color:var(--sub-text);">グループチャットはまだありません。右上の「➕ グループ作成」から複数人でトークできます！</p>';
+    return;
+  }
+  var html = '';
+  list.forEach(function(gc, idx) {
+    html += '<div class="friend-row">';
+    html += '<div style="flex:1;min-width:0;">';
+    html += '<strong>💬 ' + escapeHtml(gc.name) + '</strong> <span style="font-size:11px;color:#9b51e0;font-weight:bold;">(' + gc.members.length + '人)</span><br>';
+    html += '<span style="font-size:11px;color:var(--sub-text);display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">メンバー: ' + escapeHtml(gc.members.join(', ')) + '</span>';
+    html += '</div>';
+    html += '<div style="display:flex;gap:4px;flex-shrink:0;">';
+    html += '<button class="btn-action" style="width:auto;padding:6px 12px;margin-top:0;background:#9b51e0;" onclick="openGroupChat(' + idx + ')">開く</button>';
+    html += '<button class="btn-action btn-danger" style="width:auto;padding:6px 10px;margin-top:0;" onclick="handleLeaveOrDeleteGroupChat(\'' + escapeHtml(gc.id) + '\', \'' + escapeHtml(gc.creator) + '\')">';
+    html += (gc.creator === currentUser.name ? '削除' : '退出');
+    html += '</button>';
+    html += '</div>';
+    html += '</div>';
+  });
+  container.innerHTML = html;
+}
+
+function openCreateGroupChatModal() {
+  var box = document.getElementById('groupChatMemberSelectBox');
+  if (!cachedFriends || cachedFriends.length === 0) {
+    box.innerHTML = '<p style="font-size:13px;color:var(--sub-text);">フレンドを追加すると選択できます。</p>';
+  } else {
+    var html = '';
+    cachedFriends.forEach(function(f) {
+      html += '<label style="display:flex;align-items:center;gap:8px;margin:6px 0;font-weight:normal;">' +
+        '<input type="checkbox" class="gc-member-cb" value="' + escapeHtml(f.name) + '"> ' + escapeHtml(f.name) + '</label>';
+    });
+    box.innerHTML = html;
+  }
+  document.getElementById('groupChatNameInput').value = '';
+  document.getElementById('createGroupChatModal').classList.remove('hidden');
+}
+
+function closeCreateGroupChatModal() {
+  document.getElementById('createGroupChatModal').classList.add('hidden');
+}
+
+function handleCreateGroupChat() {
+  var name = document.getElementById('groupChatNameInput').value.trim();
+  var cbs = document.querySelectorAll('.gc-member-cb:checked');
+  var members = [];
+  cbs.forEach(function(cb) { members.push(cb.value); });
+  if (!name) {
+    alert("グループチャット名を入力してください。");
+    return;
+  }
+  if (members.length < 2) {
+    alert("複数人チャットを作成するには、自分以外に2人以上のフレンドを選択してください。");
+    return;
+  }
+  var res = BackendAPI.createGroupChat(currentUser.name, name, members);
+  alert(res.msg);
+  if (res.success) {
+    closeCreateGroupChatModal();
+    refreshAllData();
+  }
+}
+
+function openGroupChat(idx) {
+  var gc = cachedGroupChats[idx];
+  if (!gc) return;
+  currentGroupChat = gc;
+  document.getElementById('activeGroupChatTitle').innerText = gc.name;
+  document.getElementById('activeGroupChatMembers').innerText = 'メンバー: ' + gc.members.join(', ');
+  document.getElementById('groupChatBox').innerHTML = '<div style="color:white;font-size:12px;text-align:center;">読み込み中...</div>';
+  document.getElementById('groupChatModal').classList.remove('hidden');
+  loadGroupChatMessages();
+}
+
+function closeGroupChat() {
+  currentGroupChat = null;
+  document.getElementById('groupChatModal').classList.add('hidden');
+}
+
+function loadGroupChatMessages() {
+  if (!currentGroupChat) return;
+  var history = BackendAPI.getGroupChatHistory(currentUser.name, currentGroupChat.id);
+  var box = document.getElementById('groupChatBox');
+  var html = '';
+  history.forEach(function(c) {
+    if (c.sender === 'システム') {
+      html += '<div class="chat-row system"><div class="chat-bubble">' + escapeHtml(c.content) + '</div></div>';
+      return;
+    }
+    var isMine = c.sender === currentUser.name;
+    if (isMine) {
+      html += '<div class="chat-row mine">';
+      html += '<div class="chat-bubble">' + escapeHtml(c.content) + '</div>';
+      html += '</div>';
+    } else {
+      var avatarHtml = c.senderIcon
+        ? '<img src="' + c.senderIcon + '" style="width:100%;height:100%;object-fit:cover;border-radius:50%;">'
+        : escapeHtml(c.sender.charAt(0));
+      html += '<div class="chat-row other" style="align-items:flex-start;">';
+      html += '<div class="avatar" style="width:28px;height:28px;font-size:12px;">' + avatarHtml + '</div>';
+      html += '<div>';
+      html += '<div style="font-size:10px;color:#ffffff;margin-bottom:2px;font-weight:bold;">' + escapeHtml(c.sender) + '</div>';
+      html += '<div class="chat-bubble">' + escapeHtml(c.content) + '</div>';
+      html += '</div>';
+      html += '</div>';
+    }
+  });
+  box.innerHTML = html;
+  box.scrollTop = box.scrollHeight;
+}
+
+function sendGroupMessage() {
+  var text = document.getElementById('groupChatInput').value.trim();
+  if (!text || !currentGroupChat) return;
+  document.getElementById('groupChatInput').value = '';
+  var res = BackendAPI.sendGroupChatMessage(currentUser.name, currentGroupChat.id, text);
+  if (res && !res.success) {
+    alert(res.msg);
+    return;
+  }
+  loadGroupChatMessages();
+}
+
+function handleLeaveOrDeleteGroupChat(groupId, creator) {
+  var msg = (creator === currentUser.name)
+    ? "このグループチャットを削除しますか？"
+    : "このグループチャットから退出しますか？";
+  if (!confirm(msg)) return;
+  var res = BackendAPI.leaveOrDeleteGroupChat(currentUser.name, groupId);
+  alert(res.msg);
+  refreshAllData();
+}
+
+// =========================
+// フレンドグループ作成・管理＆一括選択
+// =========================
+function renderFriendGroups(groups) {
+  var container = document.getElementById('savedGroupsList');
+  if (!container) return;
+  if (!groups || groups.length === 0) {
+    container.innerHTML = '<p style="font-size:13px;color:var(--sub-text);">作成されたグループはまだありません。</p>';
+    return;
+  }
+  var html = '';
+  groups.forEach(function(g) {
+    html += '<div class="friend-row">';
+    html += '<div><strong>🗂️ ' + escapeHtml(g.name) + '</strong> (' + g.members.length + '人)<br>';
+    html += '<span style="font-size:12px;color:var(--sub-text);">メンバー: ' + escapeHtml(g.members.join(', ')) + '</span></div>';
+    html += '<button class="btn-action btn-danger" style="width:auto;padding:5px 10px;font-size:12px;margin-top:0;" onclick="handleDeleteGroup(\'' + escapeHtml(g.id) + '\')">削除</button>';
+    html += '</div>';
+  });
+  container.innerHTML = html;
+}
+
+function handleCreateFriendGroup() {
+  var groupName = document.getElementById('newGroupNameInput').value.trim();
+  var checkboxes = document.querySelectorAll('#groupMemberCheckList input[type="checkbox"]:checked');
+  var members = [];
+  checkboxes.forEach(function(cb) {
+    members.push(cb.value);
+  });
+  if (!groupName) {
+    alert("グループ名を入力してください。");
+    return;
+  }
+  if (members.length === 0) {
+    alert("メンバーを選択してください。");
+    return;
+  }
+  var res = BackendAPI.saveFriendGroup(currentUser.name, groupName, members);
+  alert(res.msg);
+  if (res.success) {
+    document.getElementById('newGroupNameInput').value = '';
+    checkboxes.forEach(function(cb) { cb.checked = false; });
+    refreshAllData();
+  }
+}
+
+function handleDeleteGroup(groupId) {
+  if (!confirm("このグループを削除しますか？")) return;
+  var res = BackendAPI.deleteFriendGroup(currentUser.name, groupId);
+  alert(res.msg);
+  refreshAllData();
+}
+
+function openReceiverSelectModal() {
+  var groupContainer = document.getElementById('modalGroupChips');
+  if (!cachedGroups || cachedGroups.length === 0) {
+    groupContainer.innerHTML = '<span style="font-size:12px;color:var(--sub-text);">設定からグループを作成するとここに表示されます</span>';
+  } else {
+    var gHtml = '';
+    cachedGroups.forEach(function(g, idx) {
+      gHtml += '<span class="group-chip" onclick="selectGroupMembers(' + idx + ')">➕ ' + escapeHtml(g.name) + ' (' + g.members.length + '人)</span>';
+    });
+    groupContainer.innerHTML = gHtml;
+  }
+  var container = document.getElementById('modalFriendList');
+  if (!cachedFriends || cachedFriends.length === 0) {
+    container.innerHTML = '<p>知り合いが登録されていません。</p>';
+  } else {
+    var html = '';
+    cachedFriends.forEach(function(f) {
+      var checked = selectedReceivers.indexOf(f.name) !== -1 ? 'checked' : '';
+      html += '<label style="display:flex;align-items:center;gap:8px;margin-bottom:8px;">' +
+              '<input type="checkbox" class="receiver-cb" value="' + escapeHtml(f.name) + '" ' + checked + ' onchange="toggleReceiverSelection(this)">' +
+              escapeHtml(f.name) + '</label>';
+    });
+    container.innerHTML = html;
+  }
+  document.getElementById('receiverModal').classList.remove('hidden');
+}
+
+function selectGroupMembers(groupIdx) {
+  var group = cachedGroups[groupIdx];
+  if (!group) return;
+  group.members.forEach(function(m) {
+    if (selectedReceivers.indexOf(m) === -1) {
+      selectedReceivers.push(m);
+    }
+  });
+  var cbs = document.querySelectorAll('.receiver-cb');
+  cbs.forEach(function(cb) {
+    if (selectedReceivers.indexOf(cb.value) !== -1) {
+      cb.checked = true;
+    }
+  });
+  updateSelectedReceiversDisplay();
+  alert('グループ「' + group.name + '」のメンバーを選択に追加しました！');
+}
+
+function toggleReceiverSelection(cb) {
+  if (cb.checked) {
+    if (selectedReceivers.indexOf(cb.value) === -1) selectedReceivers.push(cb.value);
+  } else {
+    selectedReceivers = selectedReceivers.filter(function(r) { return r !== cb.value; });
+  }
+  updateSelectedReceiversDisplay();
+}
+
+function updateSelectedReceiversDisplay() {
+  var disp = document.getElementById('selectedReceiversDisplay');
+  disp.innerText = selectedReceivers.length === 0 ? "選択中: 未選択" : "選択中: " + selectedReceivers.join(", ");
+}
+
+function closeReceiverSelectModal() {
+  document.getElementById('receiverModal').classList.add('hidden');
+}
+
+function handleSubmitBatchLink() {
+  if (selectedReceivers.length === 0) {
+    alert("送信相手を選択してください。");
+    return;
+  }
+  var url = document.getElementById('urlInput').value.trim();
+  var memo = document.getElementById('memoInput').value.trim();
+  var targetDate = document.getElementById('msgTargetDate').value;
+  var imageBase64 = compressedImages.msg || '';
+  if (!url && !memo && !imageBase64) {
+    alert("URL、メモ、または画像のいずれかを入力してください。");
+    return;
+  }
+  var btn = document.getElementById('btnBatchSend');
+  btn.disabled = true;
+  btn.innerText = "送信中...";
+
+  var res = BackendAPI.sendBatchMessages(currentUser.name, selectedReceivers, url, 'link', memo, imageBase64, targetDate);
+  btn.disabled = false;
+  btn.innerText = "一括送信する";
+  alert(res.msg);
+  if (res.success) {
+    document.getElementById('urlInput').value = '';
+    document.getElementById('memoInput').value = '';
+    document.getElementById('msgTargetDate').value = '';
+    clearSelectedImage('msgFileInput', 'msgPreviewBox', 'msgPreviewImg', 'msg');
+    selectedReceivers = [];
+    updateSelectedReceiversDisplay();
+    refreshAllData();
+  }
+}
+
+// =========================
+// みんなの広場
+// =========================
+function openBoardPostModal() {
+  document.getElementById('boardPostModal').classList.remove('hidden');
+}
+
+function closeBoardPostModal() {
+  document.getElementById('boardPostModal').classList.add('hidden');
+}
+
+function handlePostBoard() {
+  var text = document.getElementById('boardTextInput').value.trim();
+  var url = document.getElementById('boardUrlInput').value.trim();
+  var imageBase64 = compressedImages.board || '';
+  if (!text && !url && !imageBase64) {
+    alert("メッセージ、URL、または画像を入力してください。");
+    return;
+  }
+  var btn = document.getElementById('btnPostBoard');
+  btn.disabled = true;
+  btn.innerText = "投稿中...";
+
+  var res = BackendAPI.postToPublicBoard(currentUser.name, text, url, imageBase64);
+  btn.disabled = false;
+  btn.innerText = "投稿する";
+  alert(res.msg);
+  if (res.success) {
+    document.getElementById('boardTextInput').value = '';
+    document.getElementById('boardUrlInput').value = '';
+    clearSelectedImage('boardFileInput', 'boardPreviewBox', 'boardPreviewImg', 'board');
+    closeBoardPostModal();
+    refreshAllData();
+  }
+}
+
+function renderPublicBoard(list) {
+  var container = document.getElementById('boardList');
+  if (!list || list.length === 0) {
+    container.innerHTML = '<p>まだ投稿はありません。右下の「＋」から投稿できます！</p>';
+    return;
+  }
+  var html = '';
+  list.forEach(function(item) {
+    html += renderBoardPostCard(item, false);
+  });
+  container.innerHTML = html;
+  if (pendingScrollPostId) {
+    var targetEl = document.getElementById('board_post_' + pendingScrollPostId);
+    if (targetEl) {
+      targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      targetEl.classList.add('highlight-flash');
+      setTimeout(function() {
+        targetEl.classList.remove('highlight-flash');
+      }, 3000);
+    }
+    pendingScrollPostId = null;
+  }
+}
+
+function renderBoardPostCard(item, isInProfileModal) {
+  var avatarHtml = item.senderIcon
+    ? '<img src="' + item.senderIcon + '" style="width:100%;height:100%;object-fit:cover;border-radius:50%;">'
+    : escapeHtml(item.sender.charAt(0));
+  var idAttr = !isInProfileModal ? ' id="board_post_' + escapeHtml(item.id) + '"' : '';
+  var html = '<div class="board-item"' + idAttr + '>';
+  html += '<div class="sender-row" onclick="openUserProfileModal(\'' + escapeHtml(item.sender) + '\')" title="プロフィールを見る">';
+  html += '<div class="avatar">' + avatarHtml + '</div>';
+  html += '<div><strong>' + escapeHtml(item.sender) + '</strong><br><span style="font-size:11px;color:var(--sub-text);">' + escapeHtml(item.date) + '</span></div>';
+  html += '</div>';
+  if (item.text) {
+    html += '<p style="margin:6px 0;white-space:pre-wrap;">' + escapeHtml(item.text) + '</p>';
+  }
+  if (item.url) {
+    html += '<p style="margin:6px 0;"><a href="' + escapeHtml(item.url) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(item.url) + '</a></p>';
+  }
+  if (item.image) {
+    html += '<div><img src="' + item.image + '" class="img-preview"></div>';
+  }
+  html += '<div class="like-bar">';
+  html += '<button class="btn-like ' + (item.isLiked ? 'liked' : '') + '" onclick="handleToggleBoardLike(\'' + escapeHtml(item.id) + '\', ' + isInProfileModal + ')">';
+  html += (item.isLiked ? '❤️' : '🤍') + ' <span>' + item.likeCount + '</span>';
+  html += '</button>';
+  if (currentUser && (isAdmin(currentUser.name) || currentUser.name === item.sender)) {
+    html += '<button class="btn-action btn-danger" style="width:auto;padding:4px 10px;font-size:11px;margin-top:0;margin-left:auto;" onclick="handleDeleteBoard(\'' + escapeHtml(item.id) + '\', ' + isInProfileModal + ')">削除</button>';
+  }
+  html += '</div>';
+  html += '</div>';
+  return html;
+}
+
+function handleToggleBoardLike(postId, reloadProfile) {
+  BackendAPI.toggleBoardLike(currentUser.name, postId);
+  refreshAllData();
+  if (reloadProfile && currentViewingProfileUser) {
+    openUserProfileModal(currentViewingProfileUser);
+  }
+}
+
+function handleDeleteBoard(postId, reloadProfile) {
+  if (!confirm("本当に削除しますか？")) return;
+  var res = BackendAPI.deletePublicBoardPost(currentUser.name, postId);
+  alert(res.msg);
+  refreshAllData();
+  if (reloadProfile && currentViewingProfileUser) {
+    openUserProfileModal(currentViewingProfileUser);
+  }
+}
+
+function searchBoardUserProfile() {
+  var name = document.getElementById('boardUserSearchInput').value.trim();
+  if (!name) {
+    alert("検索したい投稿者の名前を入力してください。");
+    return;
+  }
+  openUserProfileModal(name);
+}
+
+function openUserProfileModal(targetName) {
+  currentViewingProfileUser = targetName;
+  document.getElementById('profileModal').classList.remove('hidden');
+  document.getElementById('profileModalHeader').innerHTML = '読み込み中...';
+  document.getElementById('profileModalBio').innerText = '';
+  document.getElementById('profileModalActionArea').innerHTML = '';
+  document.getElementById('profileModalPosts').innerHTML = '読み込み中...';
+
+  var res = BackendAPI.getUserProfileAndPosts(currentUser.name, targetName);
+  if (!res || !res.success) {
+    document.getElementById('profileModalHeader').innerHTML = '<p style="color:#e74c3c;">' + (res ? res.msg : 'ユーザーが見つかりません') + '</p>';
+    document.getElementById('profileModalPosts').innerHTML = '';
+    return;
+  }
+  var p = res.profile;
+  var avatarHtml = p.icon
+    ? '<img src="' + p.icon + '" style="width:100%;height:100%;object-fit:cover;border-radius:50%;">'
+    : escapeHtml(p.username.charAt(0));
+  document.getElementById('profileModalHeader').innerHTML =
+    '<div class="avatar avatar-lg">' + avatarHtml + '</div>' +
+    '<div><div style="font-size:18px;font-weight:bold;">' + escapeHtml(p.username) + '</div>' +
+    '<div style="font-size:13px;color:#3498db;font-weight:bold;margin-top:2px;">👥 フォロワー: ' + res.followerCount + '人</div>' +
+    '<div style="font-size:12px;color:var(--sub-text);">投稿数: ' + res.posts.length + '件</div></div>';
+  document.getElementById('profileModalBio').innerText = p.bio ? p.bio : '自己紹介はまだ設定されていません。';
+
+  var actionHtml = '';
+  if (res.friendStatus === 'self') {
+    actionHtml = '<div style="font-size:12px;color:#2ecc71;font-weight:bold;">※これはあなたのプロフィールです</div>';
+  } else {
+    if (res.isFollowing) {
+      actionHtml += '<button class="btn-action btn-secondary" style="margin-top:0;margin-bottom:8px;" onclick="handleToggleFollow(\'' + escapeHtml(p.username) + '\')">✔ フォロー中（解除する）</button>';
+    } else {
+      actionHtml += '<button class="btn-action" style="margin-top:0;margin-bottom:8px;background:#2ecc71;" onclick="handleToggleFollow(\'' + escapeHtml(p.username) + '\')">➕ フォローする</button>';
+    }
+    if (res.friendStatus === 'friend') {
+      actionHtml += '<div style="display:flex;gap:8px;">';
+      actionHtml += '<button class="btn-action" style="margin-top:0;flex:2;background:#3498db;" onclick="closeProfileModal();openChat(\'' + escapeHtml(p.username) + '\')">💬 チャットを開く</button>';
+      if (!isAdmin(p.username) && !isAdmin(currentUser.name)) {
+        actionHtml += '<button class="btn-action btn-danger" style="margin-top:0;flex:1;" onclick="handleRemoveFriendFromProfile(\'' + escapeHtml(p.username) + '\')">友達削除</button>';
+      }
+      actionHtml += '</div>';
+    } else if (res.friendStatus === 'pending') {
+      actionHtml += '<button class="btn-action btn-secondary" style="margin-top:0;" disabled>⏳ フレンド申請中</button>';
+    } else {
+      actionHtml += '<button class="btn-action" style="margin-top:0;background:#f39c12;" onclick="handleSendFriendRequest(\'' + escapeHtml(p.username) + '\')">🤝 フレンド申請を送る</button>';
+    }
+  }
+  document.getElementById('profileModalActionArea').innerHTML = actionHtml;
+
+  if (res.posts.length === 0) {
+    document.getElementById('profileModalPosts').innerHTML = '<p style="font-size:13px;color:var(--sub-text);">過去の投稿はありません。</p>';
+  } else {
+    var postsHtml = '';
+    res.posts.forEach(function(item) {
+      postsHtml += renderBoardPostCard(item, true);
+    });
+    document.getElementById('profileModalPosts').innerHTML = postsHtml;
+  }
+}
+
+function closeProfileModal() {
+  currentViewingProfileUser = null;
+  document.getElementById('profileModal').classList.add('hidden');
+}
+
+function handleToggleFollow(targetName) {
+  var res = BackendAPI.toggleFollowUser(currentUser.name, targetName);
+  alert(res.msg);
+  openUserProfileModal(targetName);
+}
+
+function handleRemoveFriendFromProfile(targetName) {
+  if (isAdmin(targetName) || isAdmin(currentUser.name)) {
+    alert("管理人とのフレンド関係は削除できません。");
+    return;
+  }
+  if (!confirm(targetName + ' さんを友達リストから削除しますか？')) return;
+  var res = BackendAPI.removeFriend(currentUser.name, targetName);
+  alert(res.msg);
+  refreshAllData();
+  openUserProfileModal(targetName);
+}
+
+function handleSendFriendRequest(targetName) {
+  var res = BackendAPI.sendFriendRequest(currentUser.name, targetName);
+  alert(res.msg);
+  if (res.success) {
+    openUserProfileModal(targetName);
+  }
+}
+
+// =========================
+// 受信箱＆通知クリック自動ジャンプ＆お知らせ削除
+// =========================
+function renderFriendRequests(list) {
+  var container = document.getElementById('friendRequestList');
+  if (!list || list.length === 0) {
+    container.innerHTML = '<p style="font-size:13px;color:var(--sub-text);">新しいフレンド申請はありません。</p>';
+    return;
+  }
+  var html = '';
+  list.forEach(function(req) {
+    var avatarHtml = req.senderIcon
+      ? '<img src="' + req.senderIcon + '" style="width:100%;height:100%;object-fit:cover;border-radius:50%;">'
+      : escapeHtml(req.sender.charAt(0));
+    html += '<div class="req-item">';
+    html += '<div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;">';
+    html += '<div class="avatar">' + avatarHtml + '</div>';
+    html += '<div><strong>' + escapeHtml(req.sender) + '</strong> さんからフレンド申請が届いています<br><span style="font-size:11px;color:var(--sub-text);">' + escapeHtml(req.date) + '</span></div>';
+    html += '</div>';
+    html += '<div style="display:flex;gap:8px;">';
+    html += '<button class="btn-action" style="margin-top:0;padding:8px;background:#2ecc71;" onclick="handleRespondFriendReq(\'' + escapeHtml(req.id) + '\', true)">承認する</button>';
+    html += '<button class="btn-action btn-danger" style="margin-top:0;padding:8px;" onclick="handleRespondFriendReq(\'' + escapeHtml(req.id) + '\', false)">辞退する</button>';
+    html += '</div>';
+    html += '</div>';
+  });
+  container.innerHTML = html;
+}
+
+function handleRespondFriendReq(reqId, accept) {
+  var res = BackendAPI.respondFriendRequest(currentUser.name, reqId, accept);
+  alert(res.msg);
+  refreshAllData();
+}
+
+function renderInbox(list) {
+  var container = document.getElementById('inboxList');
+  var badge = document.getElementById('unreadBadge');
+  var unreadCount = 0;
+  if (!list || list.length === 0) {
+    container.innerHTML = '<p>メッセージはありません。</p>';
+    badge.classList.add('hidden');
+    return;
+  }
+  var html = '';
+  list.forEach(function(m) {
+    if (m.status === '未読') unreadCount++;
+    var extraClass = '';
+    var clickAttr = '';
+    if (m.type === 'follow_notify') {
+      extraClass = ' notify-item';
+      clickAttr = ' onclick="handleNotificationJump(\'' + escapeHtml(m.id) + '\', \'' + escapeHtml(m.relatedId) + '\')"';
+    }
+    html += '<div class="link-item' + extraClass + '"' + clickAttr + '>';
+    html += '<div class="sender-badge">👤 ' + escapeHtml(m.sender) + ' (' + escapeHtml(m.date) + ')</div>';
+    if (m.type === 'link' && m.content) {
+      html += '<p style="margin:5px 0;"><a href="' + escapeHtml(m.content) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(m.content) + '</a></p>';
+    }
+    if ((m.type === 'chat' || m.type === 'follow_notify') && m.content) {
+      html += '<p style="margin:8px 0;white-space:pre-wrap;">' + escapeHtml(m.content) + '</p>';
+    }
+    if (m.image) {
+      html += '<div><img src="' + m.image + '" class="img-preview"></div>';
+    }
+    if (m.memo) {
+      html += '<p style="font-size:13px;color:var(--sub-text);">メモ: ' + escapeHtml(m.memo) + '</p>';
+    }
+    if (m.targetDate) {
+      html += '<p style="font-size:11px;color:#e67e22;">指定日時: ' + escapeHtml(m.targetDate) + '</p>';
+    }
+    if (m.status === '未読') {
+      html += '<button class="btn-read" onclick="event.stopPropagation();handleMarkAsRead(\'' + escapeHtml(m.id) + '\',this)">既読にする</button>';
+    } else {
+      html += '<button class="btn-read read" disabled onclick="event.stopPropagation()">既読</button>';
+    }
+    html += '</div>';
+  });
+  container.innerHTML = html;
+  if (unreadCount > 0) {
+    badge.innerText = unreadCount + "件";
+    badge.classList.remove('hidden');
+  } else {
+    badge.classList.add('hidden');
+  }
+}
+
+function handleNotificationJump(msgId, postId) {
+  BackendAPI.markAsRead(msgId);
+  pendingScrollPostId = postId;
+  switchMainTab('board', document.getElementById('nav-board'));
+}
+
+function handleMarkAsRead(msgId, btn) {
+  btn.innerText = '既読';
+  btn.disabled = true;
+  btn.classList.add('read');
+  BackendAPI.markAsRead(msgId);
+  refreshAllData();
+}
+
+function renderAnnouncements(list) {
+  var container = document.getElementById('annoList');
+  if (!list || list.length === 0) {
+    container.innerHTML = '<p>お知らせはありません。</p>';
+    return;
+  }
+  var html = '';
+  list.forEach(function(a) {
+    html += '<div class="anno-item">';
+    html += '<strong>📢 ' + escapeHtml(a.title) + '</strong> <span style="font-size:11px;color:var(--sub-text);">' + escapeHtml(a.date) + '</span>';
+    html += '<p style="margin:8px 0;font-size:14px;white-space:pre-wrap;">' + escapeHtml(a.body) + '</p>';
+    if (a.expireDate) {
+      html += '<p style="font-size:11px;color:#e67e22;">有効期限: ' + escapeHtml(a.expireDate) + '</p>';
+    }
+    if (!a.isRead) {
+      html += '<button class="btn-read" onclick="handleMarkAnnoRead(\'' + escapeHtml(a.id) + '\', this)">確認しました</button>';
+    } else {
+      html += '<button class="btn-read read" disabled>確認済み</button>';
+      html += '<div style="margin-top:8px;text-align:right;">';
+      html += '<button class="btn-action btn-danger" style="width:auto;padding:5px 12px;font-size:12px;margin-top:0;" onclick="handleDeleteAnnouncement(\'' + escapeHtml(a.id) + '\')">🗑️ お知らせを削除</button>';
+      html += '</div>';
+    }
+    html += '</div>';
+  });
+  container.innerHTML = html;
+}
+
+function handleMarkAnnoRead(annoId, btn) {
+  btn.innerText = '確認済み';
+  btn.disabled = true;
+  btn.classList.add('read');
+  BackendAPI.markAnnouncementRead(currentUser.name, annoId);
+  refreshAllData();
+}
+
+function handleDeleteAnnouncement(annoId) {
+  if (!confirm("このお知らせを削除しますか？")) return;
+  var res = BackendAPI.deleteAnnouncementForUser(currentUser.name, annoId);
+  alert(res.msg);
+  if (res.success) refreshAllData();
+}
+
+function handleAddFriend() {
+  var fname = document.getElementById('friendInput').value.trim();
+  if (!fname) return;
+  var res = BackendAPI.addFriend(currentUser.name, fname);
+  alert(res.msg);
+  if (res.success) {
+    document.getElementById('friendInput').value = '';
+    refreshAllData();
+  }
+}
+
+function renderFriends(list) {
+  var container = document.getElementById('friendsList');
+  var groupCheckContainer = document.getElementById('groupMemberCheckList');
+  if (!list || list.length === 0) {
+    container.innerHTML = '<p>フレンドがいません。</p>';
+    if (groupCheckContainer) {
+      groupCheckContainer.innerHTML = '<p style="font-size:12px;color:var(--sub-text);">フレンドを追加するとここで選択できます。</p>';
+    }
+    return;
+  }
+  var html = '';
+  var groupCheckHtml = '';
+  list.forEach(function(f) {
+    var star = f.isFavorite ? '⭐' : '☆';
+    html += '<div class="friend-row">';
+    html += '<div style="display:flex;align-items:center;gap:8px;cursor:pointer;" onclick="openUserProfileModal(\'' + escapeHtml(f.name) + '\')">';
+    html += '<div class="avatar">';
+    html += f.icon ? '<img src="' + f.icon + '" style="width:100%;height:100%;object-fit:cover;">' : escapeHtml(f.name.charAt(0));
+    html += '</div>';
+    html += '<strong>' + escapeHtml(f.name) + '</strong>';
+    html += '</div>';
+    html += '<div style="display:flex;align-items:center;">';
+    html += '<button class="star-btn" onclick="handleToggleFav(\'' + escapeHtml(f.name) + '\')">' + star + '</button>';
+    html += '<button class="btn-action" style="width:auto;padding:6px 12px;margin-top:0;" onclick="openChat(\'' + escapeHtml(f.name) + '\')">チャット</button>';
+    if (!isAdmin(f.name) && !isAdmin(currentUser.name)) {
+      html += '<button class="btn-action btn-danger" style="width:auto;padding:6px 12px;margin-top:0;margin-left:4px;" onclick="handleRemoveFriend(\'' + escapeHtml(f.name) + '\')">友達削除</button>';
+    }
+    html += '</div>';
+    html += '</div>';
+    groupCheckHtml += '<label style="display:flex;align-items:center;gap:8px;margin:4px 0;font-weight:normal;">' +
+      '<input type="checkbox" value="' + escapeHtml(f.name) + '"> ' + escapeHtml(f.name) + '</label>';
+  });
+  container.innerHTML = html;
+  if (groupCheckContainer) groupCheckContainer.innerHTML = groupCheckHtml;
+}
+
+function handleToggleFav(target) {
+  BackendAPI.toggleFavorite(currentUser.name, target);
+  refreshAllData();
+}
+
+function handleRemoveFriend(friendName) {
+  if (isAdmin(friendName) || isAdmin(currentUser.name)) {
+    alert("管理人とのフレンド関係は削除できません。");
+    return;
+  }
+  if (!confirm(friendName + ' さんを友達リストから削除しますか？')) return;
+  var res = BackendAPI.removeFriend(currentUser.name, friendName);
+  alert(res.msg);
+  refreshAllData();
+}
+
+function openChat(partnerName) {
+  currentChatPartner = partnerName;
+  document.getElementById('chatPartnerName').innerText = partnerName;
+  document.getElementById('chatModal').classList.remove('hidden');
+  loadChatMessages();
+}
+
+function closeChat() {
+  currentChatPartner = null;
+  document.getElementById('chatModal').classList.add('hidden');
+}
+
+function loadChatMessages() {
+  if (!currentChatPartner) return;
+  var history = BackendAPI.getChatHistory(currentUser.name, currentChatPartner);
+  var box = document.getElementById('chatBox');
+  var html = '';
+  history.forEach(function(c) {
+    var isMine = c.sender === currentUser.name;
+    html += '<div class="chat-row ' + (isMine ? 'mine' : 'other') + '">';
+    html += '<div class="chat-bubble">' + escapeHtml(c.content) + '</div>';
+    html += '</div>';
+  });
+  box.innerHTML = html;
+  box.scrollTop = box.scrollHeight;
+}
+
+function sendChatMessage() {
+  var text = document.getElementById('chatInput').value.trim();
+  if (!text || !currentChatPartner) return;
+  document.getElementById('chatInput').value = '';
+  var res = BackendAPI.sendMessage(currentUser.name, currentChatPartner, text, 'chat', '', '', '');
+  if (res && !res.success) {
+    alert(res.msg);
+    return;
+  }
+  loadChatMessages();
+}
+
+// =========================
+// Q&A・機能リクエスト
+// =========================
+function renderQa(list) {
+  var container = document.getElementById('qaList');
+  if (!list || list.length === 0) {
+    container.innerHTML = '<p>投稿はありません。</p>';
+    return;
+  }
+  var html = '';
+  list.forEach(function(q) {
+    html += '<div class="qa-item">';
+    html += '<strong>[' + (activeQaType === 'feature' ? 'リクエスト' : 'Q&A') + '] ' + escapeHtml(q.title) + '</strong>';
+    html += '<p style="font-size:12px;color:var(--sub-text);margin:2px 0;">投稿者: ' + escapeHtml(q.sender) + ' (' + escapeHtml(q.date) + ')</p>';
+    html += '<p style="margin:8px 0;white-space:pre-wrap;">' + escapeHtml(q.body) + '</p>';
+    if (q.reply) {
+      html += '<div class="reply-box"><strong>管理者回答:</strong><br>' + escapeHtml(q.reply) + '</div>';
+    }
+    if (currentUser && isAdmin(currentUser.name)) {
+      html += '<div style="margin-top:10px;">';
+      html += '<input type="text" id="replyInput_' + escapeHtml(q.id) + '" placeholder="返信を入力" style="width:70%;display:inline-block;">';
+      html += '<button class="btn-action btn-admin" style="width:25%;display:inline-block;padding:8px;margin-left:5px;" onclick="handleReplyQa(\'' + escapeHtml(q.id) + '\')">返信</button>';
+      html += '<button class="btn-action btn-danger" style="padding:6px;margin-top:5px;" onclick="handleDeleteQa(\'' + escapeHtml(q.id) + '\')">削除</button>';
+      html += '</div>';
+    }
+    html += '</div>';
+  });
+  container.innerHTML = html;
+}
+
+function handlePostQa() {
+  var type = document.getElementById('qaTypeSelect').value;
+  var title = document.getElementById('qaTitleInput').value.trim();
+  var body = document.getElementById('qaBodyInput').value.trim();
+  if (!title || !body) {
+    alert("タイトルと本文を入力してください。");
+    return;
+  }
+  var res = BackendAPI.postQnaOrFeature(currentUser.name, type, title, body);
+  alert(res.msg);
+  if (res.success) {
+    document.getElementById('qaTitleInput').value = '';
+    document.getElementById('qaBodyInput').value = '';
+    switchQaTab(type);
+  }
+}
+
+function switchQaTab(type) {
+  activeQaType = type;
+  document.getElementById('subTabQa').classList.toggle('active', type === 'qa');
+  document.getElementById('subTabFeature').classList.toggle('active', type === 'feature');
+  refreshAllData();
+}
+
+function handleReplyQa(itemId) {
+  var replyText = document.getElementById('replyInput_' + itemId).value.trim();
+  if (!replyText) return;
+  var res = BackendAPI.replyQnaOrFeature(currentUser.name, activeQaType, itemId, replyText);
+  alert(res.msg);
+  refreshAllData();
+}
+
+function handleDeleteQa(itemId) {
+  if (!confirm("削除しますか？")) return;
+  var res = BackendAPI.deleteQnaOrFeature(currentUser.name, activeQaType, itemId);
+  alert(res.msg);
+  refreshAllData();
+}
+
+// =========================
+// 送信履歴 & プロフィール保存
+// =========================
+function renderSentHistory(list) {
+  var container = document.getElementById('sentHistoryList');
+  if (!list || list.length === 0) {
+    container.innerHTML = '<p>送信履歴はありません。</p>';
+    return;
+  }
+  var html = '';
+  list.forEach(function(s) {
+    html += '<div class="link-item" style="border-left-color:#7f8c8d;">';
+    html += '<div style="font-size:12px;color:var(--sub-text);">送信先: <strong>' + escapeHtml(s.receiver) + '</strong> (' + escapeHtml(s.date) + ')</div>';
+    if (s.content) html += '<p style="margin:5px 0;">' + escapeHtml(s.content) + '</p>';
+    if (s.memo) html += '<p style="font-size:12px;color:var(--sub-text);">メモ: ' + escapeHtml(s.memo) + '</p>';
+    if (s.hasImage) html += '<p style="font-size:12px;color:#3498db;">[画像添付あり]</p>';
+    if (s.targetDate) html += '<p style="font-size:11px;color:#e67e22;">指定日時: ' + escapeHtml(s.targetDate) + '</p>';
+    if (s.isDeleted) {
+      html += '<p style="color:#e74c3c;font-weight:bold;font-size:12px;">【送信取り消し済み】</p>';
+    } else {
+      html += '<button class="btn-action btn-danger" style="width:auto;padding:4px 8px;font-size:11px;margin-top:5px;" onclick="handleCancelSent(\'' + escapeHtml(s.id) + '\')">送信取り消し</button>';
+    }
+    html += '</div>';
+  });
+  container.innerHTML = html;
+}
+
+function handleCancelSent(msgId) {
+  if (!confirm("本当に削除しますか？（この送信を取り消します）")) return;
+  var res = BackendAPI.cancelSentMessage(currentUser.name, msgId);
+  alert(res.msg);
+  refreshAllData();
+}
+
+function handleCancelAllSent() {
+  if (!confirm("本当に削除しますか？\n今まで送信したすべてのメール・リンクが送信取り消しになります。")) return;
+  var res = BackendAPI.cancelAllSentMessages(currentUser.name);
+  alert(res.msg);
+  refreshAllData();
+}
+
+function handleSendGlobalAnnouncement() {
+  var title = document.getElementById('adminAnnoTitle').value.trim();
+  var body = document.getElementById('adminAnnoBody').value.trim();
+  var targetDate = document.getElementById('adminAnnoDate').value;
+  if (!title || !body) {
+    alert("件名と本文を入力してください。");
+    return;
+  }
+  var res = BackendAPI.sendGlobalAnnouncement(currentUser.name, title, body, targetDate);
+  alert(res.msg);
+  if (res.success) {
+    document.getElementById('adminAnnoTitle').value = '';
+    document.getElementById('adminAnnoBody').value = '';
+    document.getElementById('adminAnnoDate').value = '';
+    refreshAllData();
+  }
+}
+
+function handleSaveProfile() {
+  var bio = document.getElementById('bioInput').value;
+  var iconBase64 = compressedImages.icon ? compressedImages.icon : null;
+  var res = BackendAPI.updateUserProfile(currentUser.name, iconBase64, bio);
+  alert(res.msg);
+  if (res.success) {
+    currentUser.icon = res.icon;
+    currentUser.bio = res.bio;
+    localStorage.setItem("cps_user", JSON.stringify(currentUser));
+    updateAvatarDisplay(document.getElementById('myAvatar'), currentUser.icon, currentUser.name);
+    clearSelectedImage('iconFileInput', 'iconPreviewBox', 'iconPreviewImg', 'icon');
+    refreshAllData();
+  }
+}
+
+function handleChangePassword() {
+  var oldP = document.getElementById('oldPasswordInput').value.trim();
+  var newP = document.getElementById('newPasswordInput').value.trim();
+  if (!oldP || !newP) {
+    alert("パスワードを入力してください。");
+    return;
+  }
+  var res = BackendAPI.updatePasswordWithConfirm(currentUser.name, oldP, newP);
+  alert(res.msg);
+  if (res.success) {
+    document.getElementById('oldPasswordInput').value = '';
+    document.getElementById('newPasswordInput').value = '';
+    saveAccountToHistory(currentUser.name, newP);
+  }
+}
+
+function handleChangeUsername() {
+  var newName = document.getElementById('newUsernameInput').value.trim();
+  if (!newName) return;
+  var res = BackendAPI.updateUsername(currentUser.name, newName);
+  alert(res.msg);
+  if (res.success) {
+    var oldName = currentUser.name;
+    currentUser.name = res.newUsername;
+    localStorage.setItem('cps_user', JSON.stringify(currentUser));
+    document.getElementById('currentUserName').innerText = currentUser.name;
+    var list = JSON.parse(localStorage.getItem("cps_account_list") || "[]");
+    list.forEach(function(item) { if (item.u === oldName) item.u = newName; });
+    localStorage.setItem("cps_account_list", JSON.stringify(list));
+    refreshAllData();
+  }
+}
+
+function toggleDarkMode() {
+  document.body.classList.toggle('dark-mode');
+}
+
+function handleDeleteAccount() {
+  if (!confirm('すべての履歴が削除されてしまいます。本当によろしいですか？')) return;
+  var res = BackendAPI.deleteAccount(currentUser.name);
+  alert(res.msg);
+  var list = JSON.parse(localStorage.getItem("cps_account_list") || "[]");
+  list = list.filter(function(item) { return item.u !== currentUser.name; });
+  localStorage.setItem("cps_account_list", JSON.stringify(list));
+  logout();
+}
+
+function openGemini() {
+  window.open('https://gemini.google.com/', '_blank', 'noopener,noreferrer');
+}
